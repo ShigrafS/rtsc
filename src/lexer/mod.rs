@@ -270,16 +270,31 @@ impl<'a> Lexer<'a> {
     #[inline(always)]
     fn scan_string(&mut self, start: u32, quote: u8) -> Token {
         while self.pos < self.end {
-            let b = self.bump();
+            let b = self.src[self.pos];
             if b == quote {
+                self.pos += 1;
                 break;
             }
-            if b == b'\\' && self.pos < self.end {
-                self.bump();
-            } else if b == b'\n' || b == b'\r' {
-                // Unterminated single-line string literal spanning newline
+            if b == b'\\' {
+                self.pos += 1;
+                if self.pos < self.end {
+                    // Backslash escapes the next code unit, including CRLF line continuations.
+                    if self.src[self.pos] == b'\r'
+                        && self.pos + 1 < self.end
+                        && self.src[self.pos + 1] == b'\n'
+                    {
+                        self.pos += 2;
+                    } else {
+                        self.pos += 1;
+                    }
+                }
+                continue;
+            }
+            if b == b'\n' || b == b'\r' {
+                // Unterminated single-line string literal: leave the line break for the next token.
                 break;
             }
+            self.pos += 1;
         }
         Token::new(TokenKind::StringLiteral, start, self.pos as u32)
     }
@@ -571,6 +586,37 @@ mod tests {
                 TokenKind::Semicolon,
             ]
         );
+    }
+
+    #[test]
+    fn test_unterminated_string_stops_before_line_break() {
+        let code = "\"abc\nconst x = 1;";
+        let mut lexer = Lexer::new(code);
+
+        let t1 = lexer.next_token();
+        assert_eq!(t1.kind, TokenKind::StringLiteral);
+        assert_eq!(t1.span_text(code), "\"abc");
+
+        let t2 = lexer.next_token();
+        assert_eq!(t2.kind, TokenKind::LineBreak);
+        assert_eq!(t2.span_text(code), "\n");
+
+        let t3 = lexer.next_token();
+        assert_eq!(t3.kind, TokenKind::Const);
+    }
+
+    #[test]
+    fn test_string_line_continuation_stays_in_literal() {
+        let code = "\"a\\\r\nb\" c";
+        let mut lexer = Lexer::new(code);
+        lexer.skip_trivia = true;
+
+        let t1 = lexer.next_token();
+        assert_eq!(t1.kind, TokenKind::StringLiteral);
+        assert_eq!(t1.span_text(code), "\"a\\\r\nb\"");
+
+        let t2 = lexer.next_token();
+        assert_eq!(t2.kind, TokenKind::Identifier);
     }
 
     #[test]
