@@ -101,6 +101,7 @@ pub enum TokenKind {
     Asterisk,           // *
     AsteriskAsterisk,   // **
     AsteriskEquals,     // *=
+    AsteriskAsteriskEquals, // **=
     Slash,              // /
     SlashEquals,        // /=
     Percent,            // %
