@@ -121,16 +121,36 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expression(&mut self, interner: &mut StringInterner, arena: &mut AstArena) -> NodeId {
+        self.parse_binary_expression(interner, arena, 0)
+    }
+
+    // Precedence climbing for additive and shift binary operators.
+    fn parse_binary_expression(
+        &mut self,
+        interner: &mut StringInterner,
+        arena: &mut AstArena,
+        min_precedence: u8,
+    ) -> NodeId {
         let mut left = self.parse_primary_expression(interner, arena);
 
-        while self.peek() == TokenKind::Plus || self.peek() == TokenKind::Minus {
-            let _op_tok = self.bump();
-            let right = self.parse_primary_expression(interner, arena);
+        loop {
+            let precedence = binary_precedence(self.peek());
+            if precedence == 0 || precedence < min_precedence {
+                break;
+            }
+            let op_tok = self.bump();
+            let right = self.parse_binary_expression(interner, arena, precedence + 1);
             let start = arena.get_cold(left).span.start;
             let end = arena.get_cold(right).span.end;
 
             left = arena.alloc(
-                HotNode::new(NodeKind::BinaryExpr, left, right, crate::interner::NameId::EMPTY),
+                HotNode::new(
+                    NodeKind::BinaryExpr,
+                    left,
+                    right,
+                    crate::interner::NameId::EMPTY,
+                )
+                .with_op(op_tok.kind),
                 ColdNode::new(Span::new(start, end)),
             );
         }
@@ -215,6 +235,16 @@ impl<'a> Parser<'a> {
             HotNode::new(NodeKind::TemplateLiteral, expr, next, name),
             ColdNode::new(Span::new(piece.start, end)),
         )
+    }
+}
+
+fn binary_precedence(kind: TokenKind) -> u8 {
+    match kind {
+        TokenKind::Plus | TokenKind::Minus => 2,
+        TokenKind::LessThanLessThan
+        | TokenKind::GreaterThanGreaterThan
+        | TokenKind::GreaterThanGreaterThanGreaterThan => 1,
+        _ => 0,
     }
 }
 
@@ -313,5 +343,26 @@ mod tests {
         assert_eq!(interner.resolve(tail.name), Some("}c`"));
         assert_eq!(tail.child_a, NodeId::DUMMY);
         assert_eq!(tail.child_b, NodeId::DUMMY);
+    }
+
+    #[test]
+    fn test_parse_shift_expressions_and_precedence() {
+        let (arena, interner, init) = parse_init("const x = a << b + c;");
+        let shift = arena.get_hot(init);
+        assert_eq!(shift.kind, NodeKind::BinaryExpr);
+        assert_eq!(shift.op, TokenKind::LessThanLessThan);
+        let left = arena.get_hot(shift.child_a);
+        assert_eq!(interner.resolve(left.name), Some("a"));
+        let sum = arena.get_hot(shift.child_b);
+        assert_eq!(sum.kind, NodeKind::BinaryExpr);
+        assert_eq!(sum.op, TokenKind::Plus);
+
+        let (arena, _, init) = parse_init("const x = a >> b >>> c << d;");
+        let outer = arena.get_hot(init);
+        assert_eq!(outer.op, TokenKind::LessThanLessThan);
+        let inner = arena.get_hot(outer.child_a);
+        assert_eq!(inner.op, TokenKind::GreaterThanGreaterThanGreaterThan);
+        let first = arena.get_hot(inner.child_a);
+        assert_eq!(first.op, TokenKind::GreaterThanGreaterThan);
     }
 }
