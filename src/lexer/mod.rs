@@ -196,7 +196,10 @@ impl<'a> Lexer<'a> {
         if end > self.end {
             return None;
         }
-        let ch = std::str::from_utf8(&self.src[idx..end]).ok()?.chars().next()?;
+        let ch = std::str::from_utf8(&self.src[idx..end])
+            .ok()?
+            .chars()
+            .next()?;
         Some((ch, len))
     }
 
@@ -579,7 +582,6 @@ impl<'a> Lexer<'a> {
             Token::new(TokenKind::Question, start, self.pos as u32)
         }
     }
-
 
     fn scan_unicode(&mut self, start: u32) -> Token {
         // The leading byte was consumed by the dispatch; rewind and decode the full character.

@@ -1,14 +1,14 @@
 // Table-driven character classification and bitmask lookup for ASCII fast path.
 // Eliminates branch misses and multi-way range comparisons in hot scanning loops.
 
-pub const FLAG_IDENT_START: u8 = 1 << 0;    // [a-zA-Z_$]
+pub const FLAG_IDENT_START: u8 = 1 << 0; // [a-zA-Z_$]
 pub const FLAG_IDENT_CONTINUE: u8 = 1 << 1; // [a-zA-Z0-9_$]
-pub const FLAG_DIGIT: u8 = 1 << 2;          // [0-9]
-pub const FLAG_WHITESPACE: u8 = 1 << 3;     // [' ', '\t']
-pub const FLAG_LINE_BREAK: u8 = 1 << 4;     // ['\n', '\r']
-pub const FLAG_QUOTE: u8 = 1 << 5;          // ['"', '\'']
-pub const FLAG_OPERATOR: u8 = 1 << 6;       // Punctuators and operators
-pub const FLAG_NON_ASCII: u8 = 1 << 7;      // Byte >= 128 (Unicode slow path)
+pub const FLAG_DIGIT: u8 = 1 << 2; // [0-9]
+pub const FLAG_WHITESPACE: u8 = 1 << 3; // [' ', '\t']
+pub const FLAG_LINE_BREAK: u8 = 1 << 4; // ['\n', '\r']
+pub const FLAG_QUOTE: u8 = 1 << 5; // ['"', '\'']
+pub const FLAG_OPERATOR: u8 = 1 << 6; // Punctuators and operators
+pub const FLAG_NON_ASCII: u8 = 1 << 7; // Byte >= 128 (Unicode slow path)
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -69,11 +69,7 @@ pub static CHAR_FLAGS: [u8; 256] = {
     flags[b'\'' as usize] = FLAG_QUOTE;
 
     // Operators
-    let ops = [
-        b'(', b')', b'{', b'}', b'[', b']', b';', b',', b'.', b':',
-        b'?', b'=', b'!', b'+', b'-', b'*', b'%', b'&', b'|', b'^',
-        b'~', b'<', b'>',
-    ];
+    let ops = b"(){}[];,.:?=!+-*%&|^~<>@";
     let mut i = 0;
     while i < ops.len() {
         flags[ops[i] as usize] |= FLAG_OPERATOR;
@@ -134,11 +130,7 @@ pub static CHAR_CLASS: [CharClass; 256] = {
     table[b'/' as usize] = CharClass::Slash;
 
     // Operators / Punctuators
-    let ops = [
-        b'(', b')', b'{', b'}', b'[', b']', b';', b',', b'.', b':',
-        b'?', b'=', b'!', b'+', b'-', b'*', b'%', b'&', b'|', b'^',
-        b'~', b'<', b'>',
-    ];
+    let ops = b"(){}[];,.:?=!+-*%&|^~<>@";
     let mut i = 0;
     while i < ops.len() {
         table[ops[i] as usize] = CharClass::Operator;
@@ -216,4 +208,3 @@ mod tests {
         assert!(is_line_break(b'\r'));
     }
 }
-
