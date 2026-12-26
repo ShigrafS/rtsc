@@ -1290,7 +1290,11 @@ mod tests {
     fn test_regex_after_object_literal_uses_division() {
         let code = "const x = {} / 2; const y = {a: {b: 1}} / 3;";
         let tokens = collect_tokens(code, true);
-        assert!(tokens.iter().any(|(kind, text)| *kind == TokenKind::Slash && *text == "/"));
+        assert!(
+            tokens
+                .iter()
+                .any(|(kind, text)| *kind == TokenKind::Slash && *text == "/")
+        );
         assert!(
             !tokens
                 .iter()
@@ -1302,7 +1306,11 @@ mod tests {
     fn test_regex_after_non_control_parentheses_uses_division() {
         let code = "const q = (a) / b; const r = f(x) / 2;";
         let tokens = collect_tokens(code, true);
-        assert!(tokens.iter().any(|(kind, text)| *kind == TokenKind::Slash && *text == "/"));
+        assert!(
+            tokens
+                .iter()
+                .any(|(kind, text)| *kind == TokenKind::Slash && *text == "/")
+        );
         assert!(
             !tokens
                 .iter()
