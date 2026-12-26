@@ -25,11 +25,15 @@ impl Token {
     }
 }
 
+const MAX_TEMPLATE_NESTING: usize = 32;
+
 pub struct Lexer<'a> {
     src: &'a [u8],
     pos: usize,
     end: usize,
     pub skip_trivia: bool,
+    template_depths: [u32; MAX_TEMPLATE_NESTING],
+    template_nesting: usize,
 }
 
 impl<'a> Lexer<'a> {
@@ -39,6 +43,8 @@ impl<'a> Lexer<'a> {
             pos: 0,
             end: src.len(),
             skip_trivia: false,
+            template_depths: [0; MAX_TEMPLATE_NESTING],
+            template_nesting: 0,
         }
     }
 
@@ -91,8 +97,8 @@ impl<'a> Lexer<'a> {
 
                 b'(' => Token::new(TokenKind::OpenParen, start, self.pos as u32),
                 b')' => Token::new(TokenKind::CloseParen, start, self.pos as u32),
-                b'{' => Token::new(TokenKind::OpenBrace, start, self.pos as u32),
-                b'}' => Token::new(TokenKind::CloseBrace, start, self.pos as u32),
+                b'{' => self.scan_open_brace(start),
+                b'}' => self.scan_close_brace(start),
                 b'[' => Token::new(TokenKind::OpenBracket, start, self.pos as u32),
                 b']' => Token::new(TokenKind::CloseBracket, start, self.pos as u32),
                 b';' => Token::new(TokenKind::Semicolon, start, self.pos as u32),
@@ -346,27 +352,76 @@ impl<'a> Lexer<'a> {
 
     #[inline(always)]
     fn scan_template(&mut self, start: u32) -> Token {
-        let mut is_template_head = false;
-        while self.pos < self.end {
-            let b = self.bump();
-            if b == b'`' {
-                break;
-            }
-            if b == b'$' && self.pos < self.end && self.src[self.pos] == b'{' {
-                self.bump();
-                is_template_head = true;
-                break;
-            }
-            if b == b'\\' && self.pos < self.end {
-                self.bump();
-            }
-        }
+        let is_template_head = self.scan_template_body();
         let kind = if is_template_head {
+            self.push_template_substitution();
             TokenKind::TemplateHead
         } else {
             TokenKind::NoSubstitutionTemplateLiteral
         };
         Token::new(kind, start, self.pos as u32)
+    }
+
+    // Scans a template piece from its opening backtick or leading `}` up to the
+    // closing backtick or the next `${`. Returns true when it ends with `${`.
+    #[inline(always)]
+    fn scan_template_body(&mut self) -> bool {
+        while self.pos < self.end {
+            let b = self.bump();
+            if b == b'`' {
+                return false;
+            }
+            if b == b'$' && self.pos < self.end && self.src[self.pos] == b'{' {
+                self.bump();
+                return true;
+            }
+            if b == b'\\' && self.pos < self.end {
+                self.bump();
+            }
+        }
+        false
+    }
+
+    // Scans the rest of a template after the `}` that ends a `${...}` substitution.
+    #[inline(always)]
+    fn scan_template_continuation(&mut self, start: u32) -> Token {
+        if self.scan_template_body() {
+            self.push_template_substitution();
+            Token::new(TokenKind::TemplateMiddle, start, self.pos as u32)
+        } else {
+            Token::new(TokenKind::TemplateTail, start, self.pos as u32)
+        }
+    }
+
+    #[inline(always)]
+    fn push_template_substitution(&mut self) {
+        if self.template_nesting < MAX_TEMPLATE_NESTING {
+            self.template_depths[self.template_nesting] = 0;
+            self.template_nesting += 1;
+        }
+    }
+
+    #[inline(always)]
+    fn scan_open_brace(&mut self, start: u32) -> Token {
+        if self.template_nesting > 0 {
+            let depth = &mut self.template_depths[self.template_nesting - 1];
+            *depth = depth.saturating_add(1);
+        }
+        Token::new(TokenKind::OpenBrace, start, self.pos as u32)
+    }
+
+    #[inline(always)]
+    fn scan_close_brace(&mut self, start: u32) -> Token {
+        if self.template_nesting > 0 {
+            let top = self.template_nesting - 1;
+            if self.template_depths[top] > 0 {
+                self.template_depths[top] -= 1;
+                return Token::new(TokenKind::CloseBrace, start, self.pos as u32);
+            }
+            self.template_nesting -= 1;
+            return self.scan_template_continuation(start);
+        }
+        Token::new(TokenKind::CloseBrace, start, self.pos as u32)
     }
 
     #[inline(always)]
@@ -884,6 +939,62 @@ mod tests {
         let t4 = lexer.next_token();
         assert_eq!(t4.kind, TokenKind::TemplateHead);
         assert_eq!(t4.span_text(code), "`head ${");
+    }
+
+    fn collect_tokens<'a>(code: &'a str, skip_trivia: bool) -> Vec<(TokenKind, &'a str)> {
+        let mut lexer = Lexer::new(code);
+        lexer.skip_trivia = skip_trivia;
+        std::iter::from_fn(|| {
+            let tok = lexer.next_token();
+            if tok.kind == TokenKind::Eof {
+                None
+            } else {
+                Some((tok.kind, tok.span_text(code)))
+            }
+        })
+        .collect()
+    }
+
+    #[test]
+    fn test_template_middle_and_tail() {
+        let code = "`a${ x }b${ y }c` }";
+        let tokens = collect_tokens(code, true);
+
+        assert_eq!(
+            tokens,
+            vec![
+                (TokenKind::TemplateHead, "`a${"),
+                (TokenKind::Identifier, "x"),
+                (TokenKind::TemplateMiddle, "}b${"),
+                (TokenKind::Identifier, "y"),
+                (TokenKind::TemplateTail, "}c`"),
+                (TokenKind::CloseBrace, "}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_nested_templates_and_braces() {
+        let code = "`a${ {k: v} }tail` `o${ `i${x}` }e`";
+        let tokens = collect_tokens(code, true);
+
+        assert_eq!(
+            tokens,
+            vec![
+                (TokenKind::TemplateHead, "`a${"),
+                (TokenKind::OpenBrace, "{"),
+                (TokenKind::Identifier, "k"),
+                (TokenKind::Colon, ":"),
+                (TokenKind::Identifier, "v"),
+                (TokenKind::CloseBrace, "}"),
+                (TokenKind::TemplateTail, "}tail`"),
+                (TokenKind::TemplateHead, "`o${"),
+                (TokenKind::TemplateHead, "`i${"),
+                (TokenKind::Identifier, "x"),
+                (TokenKind::TemplateTail, "}`"),
+                (TokenKind::TemplateTail, "}e`"),
+            ]
+        );
     }
 
     #[test]
