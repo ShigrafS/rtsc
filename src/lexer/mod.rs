@@ -83,8 +83,8 @@ impl<'a> Lexer<'a> {
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' => self.scan_identifier(start),
 
                 // 2. Whitespace & Line breaks (~20-25% of tokens)
-                b' ' | b'\t' => self.scan_whitespace(start),
-                b'\n' | b'\r' => Token::new(TokenKind::LineBreak, start, self.pos as u32),
+                b' ' | b'\t' | b'\x0B' | b'\x0C' => self.scan_whitespace(start),
+                b'\n' | b'\r' => self.scan_line_break(start, b),
 
                 // 3. Numbers (~5%)
                 b'0'..=b'9' => self.scan_number(start),
@@ -137,6 +137,15 @@ impl<'a> Lexer<'a> {
             self.pos += 1;
         }
         Token::new(TokenKind::Whitespace, start, self.pos as u32)
+    }
+
+    #[inline(always)]
+    fn scan_line_break(&mut self, start: u32, first: u8) -> Token {
+        // Treat CRLF as a single line break token.
+        if first == b'\r' && self.peek_byte() == b'\n' {
+            self.bump();
+        }
+        Token::new(TokenKind::LineBreak, start, self.pos as u32)
     }
 
     #[inline(always)]
@@ -562,6 +571,33 @@ mod tests {
                 TokenKind::Semicolon,
             ]
         );
+    }
+
+    #[test]
+    fn test_line_breaks_and_whitespace() {
+        let code = "a\r\nb\n\tc\u{000B}\u{000C}d";
+        let mut lexer = Lexer::new(code);
+
+        let t1 = lexer.next_token();
+        assert_eq!(t1.kind, TokenKind::Identifier);
+        let t2 = lexer.next_token();
+        assert_eq!(t2.kind, TokenKind::LineBreak);
+        assert_eq!(t2.span_text(code), "\r\n");
+        let t3 = lexer.next_token();
+        assert_eq!(t3.kind, TokenKind::Identifier);
+        let t4 = lexer.next_token();
+        assert_eq!(t4.kind, TokenKind::LineBreak);
+        assert_eq!(t4.span_text(code), "\n");
+        let t5 = lexer.next_token();
+        assert_eq!(t5.kind, TokenKind::Whitespace);
+        assert_eq!(t5.span_text(code), "\t");
+        let t6 = lexer.next_token();
+        assert_eq!(t6.kind, TokenKind::Identifier);
+        let t7 = lexer.next_token();
+        assert_eq!(t7.kind, TokenKind::Whitespace);
+        assert_eq!(t7.span_text(code), "\u{000B}\u{000C}");
+        let t8 = lexer.next_token();
+        assert_eq!(t8.kind, TokenKind::Identifier);
     }
 
     #[test]
