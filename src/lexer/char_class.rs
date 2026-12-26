@@ -57,6 +57,8 @@ pub static CHAR_FLAGS: [u8; 256] = {
     // Whitespace
     flags[b' ' as usize] = FLAG_WHITESPACE;
     flags[b'\t' as usize] = FLAG_WHITESPACE;
+    flags[b'\x0B' as usize] = FLAG_WHITESPACE;
+    flags[b'\x0C' as usize] = FLAG_WHITESPACE;
 
     // Line breaks
     flags[b'\n' as usize] = FLAG_LINE_BREAK;
@@ -109,6 +111,8 @@ pub static CHAR_CLASS: [CharClass; 256] = {
     // Whitespace
     table[b' ' as usize] = CharClass::Whitespace;
     table[b'\t' as usize] = CharClass::Whitespace;
+    table[b'\x0B' as usize] = CharClass::Whitespace;
+    table[b'\x0C' as usize] = CharClass::Whitespace;
 
     // Line breaks
     table[b'\n' as usize] = CharClass::LineBreak;
@@ -204,6 +208,8 @@ mod tests {
     fn test_whitespace_and_line_break() {
         assert!(is_whitespace(b' '));
         assert!(is_whitespace(b'\t'));
+        assert!(is_whitespace(b'\x0B'));
+        assert!(is_whitespace(b'\x0C'));
         assert!(!is_whitespace(b'\n'));
 
         assert!(is_line_break(b'\n'));
