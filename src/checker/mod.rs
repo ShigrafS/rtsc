@@ -101,7 +101,7 @@ impl TypeChecker {
         let hot = arena.get_hot(node);
         match hot.kind {
             NodeKind::NumericLiteral => TypeId::NUMBER,
-            NodeKind::StringLiteral => TypeId::STRING,
+            NodeKind::StringLiteral | NodeKind::TemplateLiteral => TypeId::STRING,
             NodeKind::BinaryExpr => TypeId::NUMBER,
             _ => TypeId::ANY,
         }
@@ -128,5 +128,19 @@ mod tests {
 
         assert_eq!(res1, res2);
         assert_eq!(checker.assignability_cache.len(), 1);
+    }
+
+    #[test]
+    fn test_template_literal_is_string() {
+        use crate::ast::HotNode;
+        use crate::span::Span;
+
+        let mut arena = AstArena::new();
+        let node = arena.alloc(
+            HotNode::new(NodeKind::TemplateLiteral, NodeId::DUMMY, NodeId::DUMMY, NameId::EMPTY),
+            crate::ast::ColdNode::new(Span::new(0, 1)),
+        );
+        let mut checker = TypeChecker::new();
+        assert_eq!(checker.check_node(node, &arena), TypeId::STRING);
     }
 }
