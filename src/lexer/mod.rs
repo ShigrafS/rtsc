@@ -112,6 +112,8 @@ impl<'a> Lexer<'a> {
                 b'+' => self.scan_plus(start),
                 b'-' => self.scan_minus(start),
                 b'*' => self.scan_asterisk(start),
+                b'%' => self.scan_percent(start),
+                b'^' => self.scan_caret(start),
                 b'<' => self.scan_less_than(start),
                 b'>' => self.scan_greater_than(start),
                 b'&' => self.scan_ampersand(start),
@@ -410,12 +412,37 @@ impl<'a> Lexer<'a> {
     fn scan_asterisk(&mut self, start: u32) -> Token {
         if self.peek_byte() == b'*' {
             self.bump();
-            Token::new(TokenKind::AsteriskAsterisk, start, self.pos as u32)
+            if self.peek_byte() == b'=' {
+                self.bump();
+                Token::new(TokenKind::AsteriskAsteriskEquals, start, self.pos as u32)
+            } else {
+                Token::new(TokenKind::AsteriskAsterisk, start, self.pos as u32)
+            }
         } else if self.peek_byte() == b'=' {
             self.bump();
             Token::new(TokenKind::AsteriskEquals, start, self.pos as u32)
         } else {
             Token::new(TokenKind::Asterisk, start, self.pos as u32)
+        }
+    }
+
+    #[inline(always)]
+    fn scan_percent(&mut self, start: u32) -> Token {
+        if self.peek_byte() == b'=' {
+            self.bump();
+            Token::new(TokenKind::PercentEquals, start, self.pos as u32)
+        } else {
+            Token::new(TokenKind::Percent, start, self.pos as u32)
+        }
+    }
+
+    #[inline(always)]
+    fn scan_caret(&mut self, start: u32) -> Token {
+        if self.peek_byte() == b'=' {
+            self.bump();
+            Token::new(TokenKind::CaretEquals, start, self.pos as u32)
+        } else {
+            Token::new(TokenKind::Caret, start, self.pos as u32)
         }
     }
 
@@ -576,6 +603,42 @@ mod tests {
         let t4 = lexer.next_token();
         assert_eq!(t4.kind, TokenKind::TemplateHead);
         assert_eq!(t4.span_text(code), "`head ${");
+    }
+
+    #[test]
+    fn test_scan_arithmetic_and_bitwise_operators() {
+        let code = "a % b ^ c %= d ^= e ** f **= g";
+        let mut lexer = Lexer::new(code);
+        lexer.skip_trivia = true;
+
+        let kinds: Vec<TokenKind> = std::iter::from_fn(|| {
+            let tok = lexer.next_token();
+            if tok.kind == TokenKind::Eof {
+                None
+            } else {
+                Some(tok.kind)
+            }
+        })
+        .collect();
+
+        assert_eq!(
+            kinds,
+            vec![
+                TokenKind::Identifier,
+                TokenKind::Percent,
+                TokenKind::Identifier,
+                TokenKind::Caret,
+                TokenKind::Identifier,
+                TokenKind::PercentEquals,
+                TokenKind::Identifier,
+                TokenKind::CaretEquals,
+                TokenKind::Identifier,
+                TokenKind::AsteriskAsterisk,
+                TokenKind::Identifier,
+                TokenKind::AsteriskAsteriskEquals,
+                TokenKind::Identifier,
+            ]
+        );
     }
 
     #[test]
