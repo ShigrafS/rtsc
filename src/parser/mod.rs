@@ -10,11 +10,17 @@ pub struct Parser<'a> {
     tokens: &'a [Token],
     src: &'a str,
     pos: u32,
+    pending_gt: u8,
 }
 
 impl<'a> Parser<'a> {
     pub fn new(tokens: &'a [Token], src: &'a str) -> Self {
-        Self { tokens, src, pos: 0 }
+        Self {
+            tokens,
+            src,
+            pos: 0,
+            pending_gt: 0,
+        }
     }
 
     #[inline(always)]
@@ -89,6 +95,7 @@ impl<'a> Parser<'a> {
         if self.peek() == TokenKind::Colon {
             self.bump();
             self.parse_type();
+            self.pending_gt = 0;
         }
 
         let mut init_node = NodeId::DUMMY;
@@ -144,12 +151,30 @@ impl<'a> Parser<'a> {
         }
     }
 
+    // Consumes one closing `>` for a generic argument list. A `>>` or `>>>`
+    // token can close several nested lists, so the extra `>` are saved for the
+    // outer lists.
     fn consume_type_close(&mut self) -> bool {
-        if self.peek() == TokenKind::GreaterThan {
-            self.bump();
-            true
-        } else {
-            false
+        if self.pending_gt > 0 {
+            self.pending_gt -= 1;
+            return true;
+        }
+        match self.peek() {
+            TokenKind::GreaterThan => {
+                self.bump();
+                true
+            }
+            TokenKind::GreaterThanGreaterThan => {
+                self.bump();
+                self.pending_gt = 1;
+                true
+            }
+            TokenKind::GreaterThanGreaterThanGreaterThan => {
+                self.bump();
+                self.pending_gt = 2;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -415,6 +440,26 @@ mod tests {
 
         let (arena, _, init) = parse_init("const b: Map<string, number> = 2;");
         assert_eq!(arena.get_hot(init).kind, NodeKind::NumericLiteral);
+    }
+
+    #[test]
+    fn test_parse_nested_generic_type_closing_brackets() {
+        for code in [
+            "const a: Array<Array<number>> = 1;",
+            "const b: Map<string, Array<number>> = 2;",
+            "const c: Array<Array<Array<number>>> = 3;",
+        ] {
+            let (arena, _, init) = parse_init(code);
+            assert_eq!(arena.get_hot(init).kind, NodeKind::NumericLiteral);
+        }
+
+        let code = "let d: Outer<Inner<number>>;";
+        let tokens = lex_tokens(code);
+        let mut interner = StringInterner::new();
+        let mut arena = AstArena::new();
+        let mut parser = Parser::new(&tokens, code);
+        parser.parse_program(&mut interner, &mut arena);
+        assert_eq!(parser.pos as usize, tokens.len());
     }
 
     #[test]
