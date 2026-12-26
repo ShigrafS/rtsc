@@ -546,6 +546,14 @@ impl<'a> Lexer<'a> {
         if self.peek_byte() == b'=' {
             self.bump();
             Token::new(TokenKind::LessThanEquals, start, self.pos as u32)
+        } else if self.peek_byte() == b'<' {
+            self.bump();
+            if self.peek_byte() == b'=' {
+                self.bump();
+                Token::new(TokenKind::LessThanLessThanEquals, start, self.pos as u32)
+            } else {
+                Token::new(TokenKind::LessThanLessThan, start, self.pos as u32)
+            }
         } else {
             Token::new(TokenKind::LessThan, start, self.pos as u32)
         }
@@ -556,6 +564,34 @@ impl<'a> Lexer<'a> {
         if self.peek_byte() == b'=' {
             self.bump();
             Token::new(TokenKind::GreaterThanEquals, start, self.pos as u32)
+        } else if self.peek_byte() == b'>' {
+            self.bump();
+            if self.peek_byte() == b'>' {
+                self.bump();
+                if self.peek_byte() == b'=' {
+                    self.bump();
+                    Token::new(
+                        TokenKind::GreaterThanGreaterThanGreaterThanEquals,
+                        start,
+                        self.pos as u32,
+                    )
+                } else {
+                    Token::new(
+                        TokenKind::GreaterThanGreaterThanGreaterThan,
+                        start,
+                        self.pos as u32,
+                    )
+                }
+            } else if self.peek_byte() == b'=' {
+                self.bump();
+                Token::new(
+                    TokenKind::GreaterThanGreaterThanEquals,
+                    start,
+                    self.pos as u32,
+                )
+            } else {
+                Token::new(TokenKind::GreaterThanGreaterThan, start, self.pos as u32)
+            }
         } else {
             Token::new(TokenKind::GreaterThan, start, self.pos as u32)
         }
@@ -882,6 +918,42 @@ mod tests {
                 TokenKind::Identifier,
                 TokenKind::AsteriskAsteriskEquals,
                 TokenKind::Identifier,
+            ]
+        );
+    }
+
+    #[test]
+    fn test_scan_shift_operators() {
+        let code = "a << b <<= c >> d >>= e >>> f >>>= g";
+        let mut lexer = Lexer::new(code);
+        lexer.skip_trivia = true;
+
+        let tokens: Vec<(TokenKind, &str)> = std::iter::from_fn(|| {
+            let tok = lexer.next_token();
+            if tok.kind == TokenKind::Eof {
+                None
+            } else {
+                Some((tok.kind, tok.span_text(code)))
+            }
+        })
+        .collect();
+
+        assert_eq!(
+            tokens,
+            vec![
+                (TokenKind::Identifier, "a"),
+                (TokenKind::LessThanLessThan, "<<"),
+                (TokenKind::Identifier, "b"),
+                (TokenKind::LessThanLessThanEquals, "<<="),
+                (TokenKind::Identifier, "c"),
+                (TokenKind::GreaterThanGreaterThan, ">>"),
+                (TokenKind::Identifier, "d"),
+                (TokenKind::GreaterThanGreaterThanEquals, ">>="),
+                (TokenKind::Identifier, "e"),
+                (TokenKind::GreaterThanGreaterThanGreaterThan, ">>>"),
+                (TokenKind::Identifier, "f"),
+                (TokenKind::GreaterThanGreaterThanGreaterThanEquals, ">>>="),
+                (TokenKind::Identifier, "g"),
             ]
         );
     }
