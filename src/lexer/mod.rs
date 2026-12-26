@@ -128,8 +128,12 @@ impl<'a> Lexer<'a> {
                 _ => Token::new(TokenKind::Unknown, start, self.pos as u32),
             };
 
-            if self.skip_trivia && token.kind.is_trivia() {
-                continue;
+            if token.kind.is_trivia() {
+                if self.skip_trivia {
+                    continue;
+                }
+                // Trivia does not change whether `/` starts a regex.
+                return token;
             }
 
             self.prev_significant = Some(token.kind);
@@ -1130,6 +1134,21 @@ mod tests {
                 (TokenKind::NumericLiteral, "1"),
                 (TokenKind::Semicolon, ";"),
             ]
+        );
+    }
+
+    #[test]
+    fn test_trivia_does_not_hide_division_context() {
+        let tokens = collect_tokens("a / b; x = /re/;", false);
+        let slash = tokens
+            .iter()
+            .find(|(kind, _)| *kind == TokenKind::Slash)
+            .expect("division slash");
+        assert_eq!(slash.1, "/");
+        assert!(
+            tokens
+                .iter()
+                .any(|(kind, text)| *kind == TokenKind::RegularExpressionLiteral && *text == "/re/")
         );
     }
 
