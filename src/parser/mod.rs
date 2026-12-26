@@ -86,6 +86,11 @@ impl<'a> Parser<'a> {
             ColdNode::new(Span::new(ident_tok.start, ident_tok.end)),
         );
 
+        if self.peek() == TokenKind::Colon {
+            self.bump();
+            self.parse_type();
+        }
+
         let mut init_node = NodeId::DUMMY;
         if self.peek() == TokenKind::Equals {
             self.bump();
@@ -118,6 +123,28 @@ impl<'a> Parser<'a> {
             HotNode::new(NodeKind::ExprStmt, expr, NodeId::DUMMY, crate::interner::NameId::EMPTY),
             ColdNode::new(cold_span),
         )
+    }
+
+    // Consumes a type reference. Types are not stored in the AST yet.
+    fn parse_type(&mut self) {
+        if !self.consume_type_name() {
+            return;
+        }
+    }
+
+    fn consume_type_name(&mut self) -> bool {
+        match self.peek() {
+            TokenKind::Identifier
+            | TokenKind::Void
+            | TokenKind::Null
+            | TokenKind::Undefined
+            | TokenKind::True
+            | TokenKind::False => {
+                self.bump();
+                true
+            }
+            _ => false,
+        }
     }
 
     fn parse_expression(&mut self, interner: &mut StringInterner, arena: &mut AstArena) -> NodeId {
@@ -343,6 +370,21 @@ mod tests {
         assert_eq!(interner.resolve(tail.name), Some("}c`"));
         assert_eq!(tail.child_a, NodeId::DUMMY);
         assert_eq!(tail.child_b, NodeId::DUMMY);
+    }
+
+    #[test]
+    fn test_parse_simple_type_annotation() {
+        let (arena, _, init) = parse_init("const x: number = 42;");
+        assert_eq!(arena.get_hot(init).kind, NodeKind::NumericLiteral);
+
+        let tokens = lex_tokens("let y: string;");
+        let mut interner = StringInterner::new();
+        let mut arena = AstArena::new();
+        let mut parser = Parser::new(&tokens, "let y: string;");
+        let root = parser.parse_program(&mut interner, &mut arena);
+        assert_eq!(arena.get_hot(root).kind, NodeKind::Program);
+        // Program, identifier, and variable declaration. The type is consumed.
+        assert_eq!(arena.len(), 3);
     }
 
     #[test]
