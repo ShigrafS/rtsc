@@ -34,6 +34,7 @@ pub struct Lexer<'a> {
     pub skip_trivia: bool,
     template_depths: [u32; MAX_TEMPLATE_NESTING],
     template_nesting: usize,
+    prev_significant: Option<TokenKind>,
 }
 
 impl<'a> Lexer<'a> {
@@ -45,6 +46,7 @@ impl<'a> Lexer<'a> {
             skip_trivia: false,
             template_depths: [0; MAX_TEMPLATE_NESTING],
             template_nesting: 0,
+            prev_significant: None,
         }
     }
 
@@ -130,6 +132,7 @@ impl<'a> Lexer<'a> {
                 continue;
             }
 
+            self.prev_significant = Some(token.kind);
             return token;
         }
     }
@@ -435,9 +438,53 @@ impl<'a> Lexer<'a> {
         } else if self.peek_byte() == b'=' {
             self.bump();
             Token::new(TokenKind::SlashEquals, start, self.pos as u32)
+        } else if allows_regex_after(self.prev_significant) {
+            self.scan_regex(start)
         } else {
             Token::new(TokenKind::Slash, start, self.pos as u32)
         }
+    }
+
+    // Scans a regular expression literal after its opening `/`.
+    #[inline(always)]
+    fn scan_regex(&mut self, start: u32) -> Token {
+        let mut in_class = false;
+        while self.pos < self.end {
+            let b = self.src[self.pos];
+            match b {
+                b'\\' => {
+                    self.pos += 1;
+                    if self.pos < self.end {
+                        let next = self.src[self.pos];
+                        if next != b'\n' && next != b'\r' {
+                            self.pos += 1;
+                        }
+                    }
+                }
+                b'[' => {
+                    in_class = true;
+                    self.pos += 1;
+                }
+                b']' => {
+                    in_class = false;
+                    self.pos += 1;
+                }
+                b'/' if !in_class => {
+                    self.pos += 1;
+                    break;
+                }
+                b'\n' | b'\r' => break,
+                0xE2 if self.pos + 2 < self.end
+                    && self.src[self.pos + 1] == 0x80
+                    && matches!(self.src[self.pos + 2], 0xA8 | 0xA9) =>
+                {
+                    break;
+                }
+                _ => self.pos += 1,
+            }
+        }
+        self.scan_identifier_tail();
+        Token::new(TokenKind::RegularExpressionLiteral, start, self.pos as u32)
     }
 
     #[inline(always)]
@@ -711,6 +758,36 @@ impl<'a> Lexer<'a> {
         }
 
         Token::new(TokenKind::Unknown, start, self.pos as u32)
+    }
+}
+
+// Decides whether `/` starts a regular expression literal. This uses the last
+// significant token as a stand-in for parser context. After a value or a
+// closing delimiter, `/` is division. Else it can start a regex.
+#[inline]
+fn allows_regex_after(prev: Option<TokenKind>) -> bool {
+    match prev {
+        None => true,
+        Some(
+            TokenKind::Identifier
+            | TokenKind::NumericLiteral
+            | TokenKind::StringLiteral
+            | TokenKind::RegularExpressionLiteral
+            | TokenKind::NoSubstitutionTemplateLiteral
+            | TokenKind::TemplateTail
+            | TokenKind::This
+            | TokenKind::Super
+            | TokenKind::True
+            | TokenKind::False
+            | TokenKind::Null
+            | TokenKind::Undefined
+            | TokenKind::CloseParen
+            | TokenKind::CloseBracket
+            | TokenKind::CloseBrace
+            | TokenKind::PlusPlus
+            | TokenKind::MinusMinus,
+        ) => false,
+        Some(_) => true,
     }
 }
 
@@ -993,6 +1070,82 @@ mod tests {
                 (TokenKind::Identifier, "x"),
                 (TokenKind::TemplateTail, "}`"),
                 (TokenKind::TemplateTail, "}e`"),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_regex_literal_vs_division() {
+        let code = "const re = /ab+c/gi; const q = a / b;";
+        let tokens = collect_tokens(code, true);
+
+        assert_eq!(
+            tokens,
+            vec![
+                (TokenKind::Const, "const"),
+                (TokenKind::Identifier, "re"),
+                (TokenKind::Equals, "="),
+                (TokenKind::RegularExpressionLiteral, "/ab+c/gi"),
+                (TokenKind::Semicolon, ";"),
+                (TokenKind::Const, "const"),
+                (TokenKind::Identifier, "q"),
+                (TokenKind::Equals, "="),
+                (TokenKind::Identifier, "a"),
+                (TokenKind::Slash, "/"),
+                (TokenKind::Identifier, "b"),
+                (TokenKind::Semicolon, ";"),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_regex_escapes_and_character_class() {
+        let code = "return /a\\/b[/]c/g;";
+        let tokens = collect_tokens(code, true);
+
+        assert_eq!(
+            tokens,
+            vec![
+                (TokenKind::Return, "return"),
+                (TokenKind::RegularExpressionLiteral, "/a\\/b[/]c/g"),
+                (TokenKind::Semicolon, ";"),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_unterminated_regex_stops_before_line_break() {
+        let code = "x = /abc\nconst y = 1;";
+        let tokens = collect_tokens(code, true);
+
+        assert_eq!(
+            tokens,
+            vec![
+                (TokenKind::Identifier, "x"),
+                (TokenKind::Equals, "="),
+                (TokenKind::RegularExpressionLiteral, "/abc"),
+                (TokenKind::Const, "const"),
+                (TokenKind::Identifier, "y"),
+                (TokenKind::Equals, "="),
+                (TokenKind::NumericLiteral, "1"),
+                (TokenKind::Semicolon, ";"),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_regex_after_value_uses_division() {
+        let code = "a / /b/ / c";
+        let tokens = collect_tokens(code, true);
+
+        assert_eq!(
+            tokens,
+            vec![
+                (TokenKind::Identifier, "a"),
+                (TokenKind::Slash, "/"),
+                (TokenKind::RegularExpressionLiteral, "/b/"),
+                (TokenKind::Slash, "/"),
+                (TokenKind::Identifier, "c"),
             ]
         );
     }
