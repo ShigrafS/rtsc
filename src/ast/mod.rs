@@ -52,12 +52,33 @@ mod tests {
     #[test]
     fn test_ast_arena_alloc() {
         let mut arena = AstArena::new();
-        let hot = HotNode::new(NodeKind::Identifier, NodeId::DUMMY, NodeId::DUMMY, NameId(1));
+        let hot = HotNode::new(
+            NodeKind::Identifier,
+            NodeId::DUMMY,
+            NodeId::DUMMY,
+            NameId(1),
+        );
         let cold = ColdNode::new(Span::new(0, 3));
         let id = arena.alloc(hot, cold);
 
         assert_eq!(id, NodeId(0));
         assert_eq!(arena.get_hot(id).kind, NodeKind::Identifier);
         assert_eq!(arena.get_cold(id).span, Span::new(0, 3));
+    }
+
+    #[test]
+    fn test_hot_node_stays_compact_and_stores_operator() {
+        use crate::lexer::TokenKind;
+        use std::mem::size_of;
+
+        assert_eq!(size_of::<HotNode>(), 16);
+        let hot = HotNode::new(
+            NodeKind::BinaryExpr,
+            NodeId::DUMMY,
+            NodeId::DUMMY,
+            NameId::EMPTY,
+        )
+        .with_op(TokenKind::LessThanLessThan);
+        assert_eq!(hot.op, TokenKind::LessThanLessThan);
     }
 }

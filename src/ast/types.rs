@@ -1,6 +1,7 @@
 // Compact integer IDs for AST arena nodes.
 
 use crate::interner::NameId;
+use crate::lexer::TokenKind;
 use crate::span::Span;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -25,6 +26,7 @@ pub struct HotNode {
     pub child_b: NodeId,
     pub name: NameId,
     pub flags: u16,
+    pub op: TokenKind,
 }
 
 impl HotNode {
@@ -35,7 +37,13 @@ impl HotNode {
             child_b,
             name,
             flags: 0,
+            op: TokenKind::Unknown,
         }
+    }
+
+    pub fn with_op(mut self, op: TokenKind) -> Self {
+        self.op = op;
+        self
     }
 }
 
