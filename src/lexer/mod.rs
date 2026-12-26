@@ -26,6 +26,7 @@ impl Token {
 }
 
 const MAX_TEMPLATE_NESTING: usize = 32;
+const MAX_DELIMITER_NESTING: usize = 32;
 
 pub struct Lexer<'a> {
     src: &'a [u8],
@@ -35,6 +36,9 @@ pub struct Lexer<'a> {
     template_depths: [u32; MAX_TEMPLATE_NESTING],
     template_nesting: usize,
     prev_significant: Option<TokenKind>,
+    paren_is_control: [bool; MAX_DELIMITER_NESTING],
+    paren_depth: usize,
+    regex_after_paren: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -47,6 +51,9 @@ impl<'a> Lexer<'a> {
             template_depths: [0; MAX_TEMPLATE_NESTING],
             template_nesting: 0,
             prev_significant: None,
+            paren_is_control: [false; MAX_DELIMITER_NESTING],
+            paren_depth: 0,
+            regex_after_paren: false,
         }
     }
 
@@ -97,8 +104,8 @@ impl<'a> Lexer<'a> {
                 b'`' => self.scan_template(start),
                 b'/' => self.scan_slash(start),
 
-                b'(' => Token::new(TokenKind::OpenParen, start, self.pos as u32),
-                b')' => Token::new(TokenKind::CloseParen, start, self.pos as u32),
+                b'(' => self.scan_open_paren(start),
+                b')' => self.scan_close_paren(start),
                 b'{' => self.scan_open_brace(start),
                 b'}' => self.scan_close_brace(start),
                 b'[' => Token::new(TokenKind::OpenBracket, start, self.pos as u32),
@@ -136,8 +143,48 @@ impl<'a> Lexer<'a> {
                 return token;
             }
 
+            if token.kind != TokenKind::CloseParen {
+                self.regex_after_paren = false;
+            }
             self.prev_significant = Some(token.kind);
             return token;
+        }
+    }
+
+    #[inline(always)]
+    fn scan_open_paren(&mut self, start: u32) -> Token {
+        if self.paren_depth < MAX_DELIMITER_NESTING {
+            self.paren_is_control[self.paren_depth] = matches!(
+                self.prev_significant,
+                Some(
+                    TokenKind::If
+                        | TokenKind::While
+                        | TokenKind::For
+                        | TokenKind::Switch
+                        | TokenKind::Catch
+                )
+            );
+            self.paren_depth += 1;
+        }
+        Token::new(TokenKind::OpenParen, start, self.pos as u32)
+    }
+
+    #[inline(always)]
+    fn scan_close_paren(&mut self, start: u32) -> Token {
+        let mut is_control = false;
+        if self.paren_depth > 0 {
+            self.paren_depth -= 1;
+            is_control = self.paren_is_control[self.paren_depth];
+        }
+        self.regex_after_paren = is_control;
+        Token::new(TokenKind::CloseParen, start, self.pos as u32)
+    }
+
+    #[inline(always)]
+    fn allows_regex(&self) -> bool {
+        match self.prev_significant {
+            Some(TokenKind::CloseParen) => self.regex_after_paren,
+            other => allows_regex_after(other),
         }
     }
 
@@ -442,7 +489,7 @@ impl<'a> Lexer<'a> {
         } else if self.peek_byte() == b'=' {
             self.bump();
             Token::new(TokenKind::SlashEquals, start, self.pos as u32)
-        } else if allows_regex_after(self.prev_significant) {
+        } else if self.allows_regex() {
             self.scan_regex(start)
         } else {
             Token::new(TokenKind::Slash, start, self.pos as u32)
@@ -785,7 +832,6 @@ fn allows_regex_after(prev: Option<TokenKind>) -> bool {
             | TokenKind::False
             | TokenKind::Null
             | TokenKind::Undefined
-            | TokenKind::CloseParen
             | TokenKind::CloseBracket
             | TokenKind::CloseBrace
             | TokenKind::PlusPlus
@@ -1166,6 +1212,30 @@ mod tests {
                 (TokenKind::Slash, "/"),
                 (TokenKind::Identifier, "c"),
             ]
+        );
+    }
+
+    #[test]
+    fn test_regex_after_control_flow_parentheses() {
+        let code = "if (x) /re/.test(y); while (a) /b/g; for (i = 0; i < n; i++) /c/;";
+        let tokens = collect_tokens(code, true);
+        let regexes: Vec<&str> = tokens
+            .iter()
+            .filter(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral)
+            .map(|(_, text)| *text)
+            .collect();
+        assert_eq!(regexes, vec!["/re/", "/b/g", "/c/"]);
+    }
+
+    #[test]
+    fn test_regex_after_non_control_parentheses_uses_division() {
+        let code = "const q = (a) / b; const r = f(x) / 2;";
+        let tokens = collect_tokens(code, true);
+        assert!(tokens.iter().any(|(kind, text)| *kind == TokenKind::Slash && *text == "/"));
+        assert!(
+            !tokens
+                .iter()
+                .any(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral)
         );
     }
 
