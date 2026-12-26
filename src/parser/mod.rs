@@ -140,26 +140,81 @@ impl<'a> Parser<'a> {
 
     fn parse_primary_expression(&mut self, interner: &mut StringInterner, arena: &mut AstArena) -> NodeId {
         let tok = self.bump();
-        match tok.kind {
-            TokenKind::NumericLiteral => {
-                let name = interner.intern(tok.span_text(self.src));
-                arena.alloc(
-                    HotNode::new(NodeKind::NumericLiteral, NodeId::DUMMY, NodeId::DUMMY, name),
-                    ColdNode::new(Span::new(tok.start, tok.end)),
-                )
-            }
-            TokenKind::Identifier => {
-                let name = interner.intern(tok.span_text(self.src));
-                arena.alloc(
-                    HotNode::new(NodeKind::Identifier, NodeId::DUMMY, NodeId::DUMMY, name),
-                    ColdNode::new(Span::new(tok.start, tok.end)),
-                )
-            }
-            _ => arena.alloc(
-                HotNode::new(NodeKind::Identifier, NodeId::DUMMY, NodeId::DUMMY, crate::interner::NameId::EMPTY),
-                ColdNode::new(Span::new(tok.start, tok.end)),
+        let (kind, name) = match tok.kind {
+            TokenKind::NumericLiteral => (NodeKind::NumericLiteral, tok.span_text(self.src)),
+            TokenKind::StringLiteral => (NodeKind::StringLiteral, tok.span_text(self.src)),
+            TokenKind::RegularExpressionLiteral => (
+                NodeKind::RegularExpressionLiteral,
+                tok.span_text(self.src),
             ),
-        }
+            TokenKind::NoSubstitutionTemplateLiteral => {
+                (NodeKind::TemplateLiteral, tok.span_text(self.src))
+            }
+            TokenKind::TemplateHead => {
+                return self.parse_template_literal(tok, interner, arena);
+            }
+            TokenKind::Identifier => (NodeKind::Identifier, tok.span_text(self.src)),
+            _ => {
+                return arena.alloc(
+                    HotNode::new(
+                        NodeKind::Identifier,
+                        NodeId::DUMMY,
+                        NodeId::DUMMY,
+                        crate::interner::NameId::EMPTY,
+                    ),
+                    ColdNode::new(Span::new(tok.start, tok.end)),
+                );
+            }
+        };
+        let name = interner.intern(name);
+        arena.alloc(
+            HotNode::new(kind, NodeId::DUMMY, NodeId::DUMMY, name),
+            ColdNode::new(Span::new(tok.start, tok.end)),
+        )
+    }
+
+    // Parses a template literal with substitutions. Each template piece becomes
+    // one TemplateLiteral node: name holds the raw piece, child_a the
+    // substitution expression, and child_b the next piece.
+    fn parse_template_literal(
+        &mut self,
+        piece: Token,
+        interner: &mut StringInterner,
+        arena: &mut AstArena,
+    ) -> NodeId {
+        let name = interner.intern(piece.span_text(self.src));
+        let expr = self.parse_expression(interner, arena);
+        let mut end = arena.get_cold(expr).span.end;
+
+        let next = if self.peek() == TokenKind::TemplateMiddle
+            || self.peek() == TokenKind::TemplateTail
+        {
+            let next_piece = self.bump();
+            if next_piece.kind == TokenKind::TemplateMiddle {
+                let next_id = self.parse_template_literal(next_piece, interner, arena);
+                end = arena.get_cold(next_id).span.end;
+                next_id
+            } else {
+                end = next_piece.end;
+                let tail_name = interner.intern(next_piece.span_text(self.src));
+                arena.alloc(
+                    HotNode::new(
+                        NodeKind::TemplateLiteral,
+                        NodeId::DUMMY,
+                        NodeId::DUMMY,
+                        tail_name,
+                    ),
+                    ColdNode::new(Span::new(next_piece.start, next_piece.end)),
+                )
+            }
+        } else {
+            NodeId::DUMMY
+        };
+
+        arena.alloc(
+            HotNode::new(NodeKind::TemplateLiteral, expr, next, name),
+            ColdNode::new(Span::new(piece.start, end)),
+        )
     }
 }
 
@@ -189,5 +244,74 @@ mod tests {
 
         let root = parser.parse_program(&mut interner, &mut arena);
         assert_eq!(arena.get_hot(root).kind, NodeKind::Program);
+    }
+
+    fn lex_tokens(code: &str) -> Vec<Token> {
+        let mut lexer = Lexer::new(code);
+        lexer.skip_trivia = true;
+        let mut tokens = Vec::new();
+        loop {
+            let tok = lexer.next_token();
+            if tok.kind == TokenKind::Eof {
+                break;
+            }
+            tokens.push(tok);
+        }
+        tokens
+    }
+
+    fn parse_init(code: &str) -> (AstArena, StringInterner, NodeId) {
+        let tokens = lex_tokens(code);
+        let mut interner = StringInterner::new();
+        let mut arena = AstArena::new();
+        let mut parser = Parser::new(&tokens, code);
+        let root = parser.parse_program(&mut interner, &mut arena);
+        let program = arena.get_hot(root);
+        let decl = arena.get_hot(program.child_a);
+        let init = decl.child_b;
+        (arena, interner, init)
+    }
+
+    #[test]
+    fn test_parse_string_and_regex_literals() {
+        let (arena, interner, init) = parse_init("const s = 'hi';");
+        let node = arena.get_hot(init);
+        assert_eq!(node.kind, NodeKind::StringLiteral);
+        assert_eq!(interner.resolve(node.name), Some("'hi'"));
+
+        let (arena, interner, init) = parse_init("const r = /a+/g;");
+        let node = arena.get_hot(init);
+        assert_eq!(node.kind, NodeKind::RegularExpressionLiteral);
+        assert_eq!(interner.resolve(node.name), Some("/a+/g"));
+    }
+
+    #[test]
+    fn test_parse_template_literals() {
+        let (arena, interner, init) = parse_init("const t = `plain`;");
+        let node = arena.get_hot(init);
+        assert_eq!(node.kind, NodeKind::TemplateLiteral);
+        assert_eq!(interner.resolve(node.name), Some("`plain`"));
+        assert_eq!(node.child_a, NodeId::DUMMY);
+        assert_eq!(node.child_b, NodeId::DUMMY);
+
+        let (arena, interner, init) = parse_init("const t = `a${x}b${y}c`;");
+        let head = arena.get_hot(init);
+        assert_eq!(head.kind, NodeKind::TemplateLiteral);
+        assert_eq!(interner.resolve(head.name), Some("`a${"));
+        let x = arena.get_hot(head.child_a);
+        assert_eq!(x.kind, NodeKind::Identifier);
+        assert_eq!(interner.resolve(x.name), Some("x"));
+
+        let middle = arena.get_hot(head.child_b);
+        assert_eq!(middle.kind, NodeKind::TemplateLiteral);
+        assert_eq!(interner.resolve(middle.name), Some("}b${"));
+        let y = arena.get_hot(middle.child_a);
+        assert_eq!(interner.resolve(y.name), Some("y"));
+
+        let tail = arena.get_hot(middle.child_b);
+        assert_eq!(tail.kind, NodeKind::TemplateLiteral);
+        assert_eq!(interner.resolve(tail.name), Some("}c`"));
+        assert_eq!(tail.child_a, NodeId::DUMMY);
+        assert_eq!(tail.child_b, NodeId::DUMMY);
     }
 }
