@@ -39,6 +39,9 @@ pub struct Lexer<'a> {
     paren_is_control: [bool; MAX_DELIMITER_NESTING],
     paren_depth: usize,
     regex_after_paren: bool,
+    brace_is_block: [bool; MAX_DELIMITER_NESTING],
+    brace_depth: usize,
+    regex_after_brace: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -54,6 +57,9 @@ impl<'a> Lexer<'a> {
             paren_is_control: [false; MAX_DELIMITER_NESTING],
             paren_depth: 0,
             regex_after_paren: false,
+            brace_is_block: [false; MAX_DELIMITER_NESTING],
+            brace_depth: 0,
+            regex_after_brace: false,
         }
     }
 
@@ -146,6 +152,9 @@ impl<'a> Lexer<'a> {
             if token.kind != TokenKind::CloseParen {
                 self.regex_after_paren = false;
             }
+            if token.kind != TokenKind::CloseBrace {
+                self.regex_after_brace = false;
+            }
             self.prev_significant = Some(token.kind);
             return token;
         }
@@ -184,6 +193,7 @@ impl<'a> Lexer<'a> {
     fn allows_regex(&self) -> bool {
         match self.prev_significant {
             Some(TokenKind::CloseParen) => self.regex_after_paren,
+            Some(TokenKind::CloseBrace) => self.regex_after_brace,
             other => allows_regex_after(other),
         }
     }
@@ -461,6 +471,10 @@ impl<'a> Lexer<'a> {
             let depth = &mut self.template_depths[self.template_nesting - 1];
             *depth = depth.saturating_add(1);
         }
+        if self.brace_depth < MAX_DELIMITER_NESTING {
+            self.brace_is_block[self.brace_depth] = brace_starts_block(self.prev_significant);
+            self.brace_depth += 1;
+        }
         Token::new(TokenKind::OpenBrace, start, self.pos as u32)
     }
 
@@ -470,11 +484,22 @@ impl<'a> Lexer<'a> {
             let top = self.template_nesting - 1;
             if self.template_depths[top] > 0 {
                 self.template_depths[top] -= 1;
-                return Token::new(TokenKind::CloseBrace, start, self.pos as u32);
+                return self.finish_close_brace(start);
             }
             self.template_nesting -= 1;
             return self.scan_template_continuation(start);
         }
+        self.finish_close_brace(start)
+    }
+
+    #[inline(always)]
+    fn finish_close_brace(&mut self, start: u32) -> Token {
+        let mut is_block = false;
+        if self.brace_depth > 0 {
+            self.brace_depth -= 1;
+            is_block = self.brace_is_block[self.brace_depth];
+        }
+        self.regex_after_brace = is_block;
         Token::new(TokenKind::CloseBrace, start, self.pos as u32)
     }
 
@@ -812,9 +837,32 @@ impl<'a> Lexer<'a> {
     }
 }
 
+// Decides whether `{` starts a block statement instead of an object literal.
+// Uses the previous significant token because the lexer does not have parser
+// context. Closing parentheses and statement keywords precede blocks; expression
+// contexts such as `=`, `(`, `,`, or `:` precede object literals.
+#[inline]
+fn brace_starts_block(prev: Option<TokenKind>) -> bool {
+    match prev {
+        None => true,
+        Some(
+            TokenKind::Semicolon
+            | TokenKind::OpenBrace
+            | TokenKind::CloseBrace
+            | TokenKind::CloseParen
+            | TokenKind::Else
+            | TokenKind::Do
+            | TokenKind::Try
+            | TokenKind::Finally
+            | TokenKind::Arrow,
+        ) => true,
+        Some(_) => false,
+    }
+}
+
 // Decides whether `/` starts a regular expression literal. This uses the last
-// significant token as a stand-in for parser context. After a value or a
-// closing delimiter, `/` is division. Else it can start a regex.
+// significant token as a stand-in for parser context. After a value, `/` is
+// division. Else it can start a regex.
 #[inline]
 fn allows_regex_after(prev: Option<TokenKind>) -> bool {
     match prev {
@@ -833,7 +881,6 @@ fn allows_regex_after(prev: Option<TokenKind>) -> bool {
             | TokenKind::Null
             | TokenKind::Undefined
             | TokenKind::CloseBracket
-            | TokenKind::CloseBrace
             | TokenKind::PlusPlus
             | TokenKind::MinusMinus,
         ) => false,
@@ -1225,6 +1272,30 @@ mod tests {
             .map(|(_, text)| *text)
             .collect();
         assert_eq!(regexes, vec!["/re/", "/b/g", "/c/"]);
+    }
+
+    #[test]
+    fn test_regex_after_block_braces() {
+        let code = "if (x) { y(); } /re/.test(z); { q(); } /b/;";
+        let tokens = collect_tokens(code, true);
+        let regexes: Vec<&str> = tokens
+            .iter()
+            .filter(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral)
+            .map(|(_, text)| *text)
+            .collect();
+        assert_eq!(regexes, vec!["/re/", "/b/"]);
+    }
+
+    #[test]
+    fn test_regex_after_object_literal_uses_division() {
+        let code = "const x = {} / 2; const y = {a: {b: 1}} / 3;";
+        let tokens = collect_tokens(code, true);
+        assert!(tokens.iter().any(|(kind, text)| *kind == TokenKind::Slash && *text == "/"));
+        assert!(
+            !tokens
+                .iter()
+                .any(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral)
+        );
     }
 
     #[test]
