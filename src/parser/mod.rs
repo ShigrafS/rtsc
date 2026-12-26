@@ -130,6 +130,27 @@ impl<'a> Parser<'a> {
         if !self.consume_type_name() {
             return;
         }
+        if self.peek() == TokenKind::LessThan {
+            self.bump();
+            loop {
+                self.parse_type();
+                if self.peek() == TokenKind::Comma {
+                    self.bump();
+                    continue;
+                }
+                break;
+            }
+            self.consume_type_close();
+        }
+    }
+
+    fn consume_type_close(&mut self) -> bool {
+        if self.peek() == TokenKind::GreaterThan {
+            self.bump();
+            true
+        } else {
+            false
+        }
     }
 
     fn consume_type_name(&mut self) -> bool {
@@ -385,6 +406,15 @@ mod tests {
         assert_eq!(arena.get_hot(root).kind, NodeKind::Program);
         // Program, identifier, and variable declaration. The type is consumed.
         assert_eq!(arena.len(), 3);
+    }
+
+    #[test]
+    fn test_parse_generic_type_arguments() {
+        let (arena, _, init) = parse_init("const a: Array<number> = 1;");
+        assert_eq!(arena.get_hot(init).kind, NodeKind::NumericLiteral);
+
+        let (arena, _, init) = parse_init("const b: Map<string, number> = 2;");
+        assert_eq!(arena.get_hot(init).kind, NodeKind::NumericLiteral);
     }
 
     #[test]
