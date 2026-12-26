@@ -60,6 +60,8 @@ pub enum NodeKind {
     Identifier,
     NumericLiteral,
     StringLiteral,
+    RegularExpressionLiteral,
+    TemplateLiteral,
     BinaryExpr,
     CallExpr,
     BlockStmt,
