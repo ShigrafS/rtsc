@@ -73,11 +73,6 @@ impl<'a> Lexer<'a> {
             let start = self.pos as u32;
             let b = self.bump();
 
-            // Unicode slow path invoked only when byte >= 128
-            if b >= 128 {
-                return self.scan_unicode(start);
-            }
-
             let token = match b {
                 // 1. Identifiers & Keywords (~40% of JS/TS tokens)
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' => self.scan_identifier(start),
@@ -120,6 +115,8 @@ impl<'a> Lexer<'a> {
                 b'|' => self.scan_bar(start),
                 b'?' => self.scan_question(start),
 
+                // Unicode slow path invoked only when byte >= 128
+                _ if b >= 128 => self.scan_unicode(start),
                 _ => Token::new(TokenKind::Unknown, start, self.pos as u32),
             };
 
@@ -153,9 +150,54 @@ impl<'a> Lexer<'a> {
         while self.pos < self.end && char_class::is_ident_continue(self.src[self.pos]) {
             self.pos += 1;
         }
+        if self.pos < self.end && self.src[self.pos] >= 128 {
+            self.scan_identifier_tail();
+        }
         let text = &self.src[start as usize..self.pos];
         let kind = keyword::lookup_keyword(text);
         Token::new(kind, start, self.pos as u32)
+    }
+
+    // Continues an identifier past its ASCII prefix, consuming Unicode identifier characters.
+    #[inline]
+    fn scan_identifier_tail(&mut self) {
+        while self.pos < self.end {
+            let b = self.src[self.pos];
+            if b < 128 {
+                if char_class::is_ident_continue(b) {
+                    self.pos += 1;
+                    continue;
+                }
+                break;
+            }
+            let Some((ch, len)) = self.decode_unicode_char(self.pos) else {
+                break;
+            };
+            if is_unicode_ident_continue(ch) {
+                self.pos += len;
+            } else {
+                break;
+            }
+        }
+    }
+
+    // Decodes one UTF-8 character starting at `idx`, returning it and its byte length.
+    #[inline]
+    fn decode_unicode_char(&self, idx: usize) -> Option<(char, usize)> {
+        let b = *self.src.get(idx)?;
+        let len = match b {
+            0x00..=0x7F => 1,
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => return None,
+        };
+        let end = idx.checked_add(len)?;
+        if end > self.end {
+            return None;
+        }
+        let ch = std::str::from_utf8(&self.src[idx..end]).ok()?.chars().next()?;
+        Some((ch, len))
     }
 
     #[inline(always)]
@@ -540,12 +582,63 @@ impl<'a> Lexer<'a> {
 
 
     fn scan_unicode(&mut self, start: u32) -> Token {
-        // Simple UTF-8 boundary scan for non-ASCII identifier / text
-        while self.pos < self.end && self.src[self.pos] >= 128 {
-            self.pos += 1;
+        // The leading byte was consumed by the dispatch; rewind and decode the full character.
+        let start_idx = start as usize;
+        let Some((ch, len)) = self.decode_unicode_char(start_idx) else {
+            self.pos = start_idx + 1;
+            return Token::new(TokenKind::Unknown, start, self.pos as u32);
+        };
+        self.pos = start_idx + len;
+
+        if is_unicode_ident_start(ch) {
+            self.scan_identifier_tail();
+            return Token::new(TokenKind::Identifier, start, self.pos as u32);
         }
-        Token::new(TokenKind::Identifier, start, self.pos as u32)
+
+        if is_unicode_line_break(ch) {
+            return Token::new(TokenKind::LineBreak, start, self.pos as u32);
+        }
+
+        if is_unicode_whitespace(ch) {
+            while self.pos < self.end {
+                let b = self.src[self.pos];
+                if b < 128 {
+                    if char_class::is_whitespace(b) {
+                        self.pos += 1;
+                        continue;
+                    }
+                    break;
+                }
+                match self.decode_unicode_char(self.pos) {
+                    Some((next, len)) if is_unicode_whitespace(next) => self.pos += len,
+                    _ => break,
+                }
+            }
+            return Token::new(TokenKind::Whitespace, start, self.pos as u32);
+        }
+
+        Token::new(TokenKind::Unknown, start, self.pos as u32)
     }
+}
+
+#[inline]
+fn is_unicode_ident_start(ch: char) -> bool {
+    ch.is_alphabetic() || ch == '_' || ch == '$'
+}
+
+#[inline]
+fn is_unicode_ident_continue(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '$' | '\u{200C}' | '\u{200D}')
+}
+
+#[inline]
+fn is_unicode_line_break(ch: char) -> bool {
+    matches!(ch, '\u{2028}' | '\u{2029}')
+}
+
+#[inline]
+fn is_unicode_whitespace(ch: char) -> bool {
+    (ch.is_whitespace() && !is_unicode_line_break(ch)) || ch == '\u{FEFF}'
 }
 
 #[cfg(test)]
@@ -586,6 +679,74 @@ mod tests {
                 TokenKind::Semicolon,
             ]
         );
+    }
+
+    #[test]
+    fn test_unicode_identifiers() {
+        let code = "let café = 42; αβ = 1; _ಠ_ಠ;";
+        let mut lexer = Lexer::new(code);
+        lexer.skip_trivia = true;
+
+        let tokens: Vec<(TokenKind, &str)> = std::iter::from_fn(|| {
+            let tok = lexer.next_token();
+            if tok.kind == TokenKind::Eof {
+                None
+            } else {
+                Some((tok.kind, tok.span_text(code)))
+            }
+        })
+        .collect();
+
+        assert_eq!(
+            tokens,
+            vec![
+                (TokenKind::Let, "let"),
+                (TokenKind::Identifier, "café"),
+                (TokenKind::Equals, "="),
+                (TokenKind::NumericLiteral, "42"),
+                (TokenKind::Semicolon, ";"),
+                (TokenKind::Identifier, "αβ"),
+                (TokenKind::Equals, "="),
+                (TokenKind::NumericLiteral, "1"),
+                (TokenKind::Semicolon, ";"),
+                (TokenKind::Identifier, "_ಠ_ಠ"),
+                (TokenKind::Semicolon, ";"),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_unicode_whitespace_line_break_and_unknown() {
+        let code = "a\u{00A0}b\u{2028}c§";
+        let mut lexer = Lexer::new(code);
+
+        let t1 = lexer.next_token();
+        assert_eq!(t1.kind, TokenKind::Identifier);
+        let t2 = lexer.next_token();
+        assert_eq!(t2.kind, TokenKind::Whitespace);
+        assert_eq!(t2.span_text(code), "\u{00A0}");
+        let t3 = lexer.next_token();
+        assert_eq!(t3.kind, TokenKind::Identifier);
+        let t4 = lexer.next_token();
+        assert_eq!(t4.kind, TokenKind::LineBreak);
+        assert_eq!(t4.span_text(code), "\u{2028}");
+        let t5 = lexer.next_token();
+        assert_eq!(t5.kind, TokenKind::Identifier);
+        let t6 = lexer.next_token();
+        assert_eq!(t6.kind, TokenKind::Unknown);
+        assert_eq!(t6.span_text(code), "§");
+    }
+
+    #[test]
+    fn test_unicode_whitespace_is_trivia_when_skipped() {
+        let code = "a\u{00A0}b";
+        let mut lexer = Lexer::new(code);
+        lexer.skip_trivia = true;
+
+        assert_eq!(lexer.next_token().kind, TokenKind::Identifier);
+        let next = lexer.next_token();
+        assert_eq!(next.kind, TokenKind::Identifier);
+        assert_eq!(next.span_text(code), "b");
     }
 
     #[test]
