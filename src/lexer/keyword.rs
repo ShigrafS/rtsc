@@ -128,6 +128,9 @@ mod tests {
         assert_eq!(lookup_keyword(b"letting"), TokenKind::Identifier);
         assert_eq!(lookup_keyword(b"functions"), TokenKind::Identifier);
         assert_eq!(lookup_keyword(b"i"), TokenKind::Identifier);
-        assert_eq!(lookup_keyword(b"aVeryLongIdentifierName"), TokenKind::Identifier);
+        assert_eq!(
+            lookup_keyword(b"aVeryLongIdentifierName"),
+            TokenKind::Identifier
+        );
     }
 }
