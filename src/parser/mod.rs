@@ -2,6 +2,7 @@
 // Pushes nodes into AstArena without heap allocation per AST node.
 
 use crate::ast::{AstArena, ColdNode, HotNode, NodeId, NodeKind};
+use crate::diagnostics::{codes, DiagnosticKind, DiagnosticsBag};
 use crate::interner::StringInterner;
 use crate::lexer::{Token, TokenKind};
 use crate::span::Span;
@@ -12,6 +13,7 @@ pub struct Parser<'a> {
     pos: u32,
     pending: [Token; 3],
     pending_len: u8,
+    diagnostics: DiagnosticsBag,
 }
 
 impl<'a> Parser<'a> {
@@ -22,6 +24,61 @@ impl<'a> Parser<'a> {
             pos: 0,
             pending: [Token::new(TokenKind::Unknown, 0, 0); 3],
             pending_len: 0,
+            diagnostics: DiagnosticsBag::new(),
+        }
+    }
+
+    /// Structured syntax diagnostics collected while parsing.
+    #[inline]
+    pub fn diagnostics(&self) -> &DiagnosticsBag {
+        &self.diagnostics
+    }
+
+    #[inline]
+    pub fn diagnostics_mut(&mut self) -> &mut DiagnosticsBag {
+        &mut self.diagnostics
+    }
+
+    pub fn take_diagnostics(&mut self) -> DiagnosticsBag {
+        std::mem::take(&mut self.diagnostics)
+    }
+
+    #[inline]
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics.has_errors()
+    }
+
+    fn peek_span(&self) -> Span {
+        if self.pending_len > 0 {
+            let tok = self.pending[0];
+            return Span::new(tok.start, tok.end);
+        }
+        if (self.pos as usize) < self.tokens.len() {
+            let tok = self.tokens[self.pos as usize];
+            return Span::new(tok.start, tok.end);
+        }
+        let end = self.src.len() as u32;
+        Span::new(end, end)
+    }
+
+    fn emit_unexpected_token(&mut self, expected: &'static str) {
+        let kind = self.peek();
+        let span = self.peek_span();
+        if kind == TokenKind::Eof {
+            self.diagnostics.error(
+                codes::UNEXPECTED_EOF,
+                span,
+                DiagnosticKind::UnexpectedEof { expected },
+            );
+        } else {
+            self.diagnostics.error(
+                codes::UNEXPECTED_TOKEN,
+                span,
+                DiagnosticKind::UnexpectedToken {
+                    expected,
+                    found: describe_token(kind),
+                },
+            );
         }
     }
 
@@ -106,6 +163,9 @@ impl<'a> Parser<'a> {
 
     fn parse_variable_declaration(&mut self, interner: &mut StringInterner, arena: &mut AstArena) -> NodeId {
         let kw_tok = self.bump(); // const / let / var
+        if self.peek() != TokenKind::Identifier {
+            self.emit_unexpected_token("identifier");
+        }
         let ident_tok = self.bump();
         let ident_text = ident_tok.span_text(self.src);
         let name_id = interner.intern(ident_text);
@@ -157,6 +217,7 @@ impl<'a> Parser<'a> {
     // Consumes a type reference. Types are not stored in the AST yet.
     fn parse_type(&mut self) {
         if !self.consume_type_name() {
+            self.emit_unexpected_token("type");
             return;
         }
         if self.peek() == TokenKind::LessThan {
@@ -169,7 +230,23 @@ impl<'a> Parser<'a> {
                 }
                 break;
             }
-            self.consume_type_close();
+            if !self.consume_type_close() {
+                let kind = self.peek();
+                let span = self.peek_span();
+                if kind == TokenKind::Eof {
+                    self.diagnostics.error(
+                        codes::UNEXPECTED_EOF,
+                        span,
+                        DiagnosticKind::UnexpectedEof { expected: ">" },
+                    );
+                } else {
+                    self.diagnostics.error(
+                        codes::MISSING_DELIMITER,
+                        span,
+                        DiagnosticKind::MissingDelimiter { expected: ">" },
+                    );
+                }
+            }
         }
     }
 
@@ -330,6 +407,20 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Identifier => (NodeKind::Identifier, tok.span_text(self.src)),
             _ => {
+                let span = Span::new(tok.start, tok.end);
+                if tok.kind == TokenKind::Eof {
+                    self.diagnostics.error(
+                        codes::UNEXPECTED_EOF,
+                        span,
+                        DiagnosticKind::UnexpectedEof { expected: "expression" },
+                    );
+                } else {
+                    self.diagnostics.error(
+                        codes::INVALID_EXPRESSION,
+                        span,
+                        DiagnosticKind::InvalidExpression(describe_token(tok.kind)),
+                    );
+                }
                 return arena.alloc(
                     HotNode::new(
                         NodeKind::Identifier,
@@ -337,7 +428,7 @@ impl<'a> Parser<'a> {
                         NodeId::DUMMY,
                         crate::interner::NameId::EMPTY,
                     ),
-                    ColdNode::new(Span::new(tok.start, tok.end)),
+                    ColdNode::new(span),
                 );
             }
         };
@@ -390,6 +481,43 @@ impl<'a> Parser<'a> {
             HotNode::new(NodeKind::TemplateLiteral, expr, next, name),
             ColdNode::new(Span::new(piece.start, end)),
         )
+    }
+}
+
+fn describe_token(kind: TokenKind) -> &'static str {
+    match kind {
+        TokenKind::Eof => "end of file",
+        TokenKind::Unknown => "unknown character",
+        TokenKind::Invalid => "invalid token",
+        TokenKind::Identifier => "identifier",
+        TokenKind::NumericLiteral => "numeric literal",
+        TokenKind::StringLiteral => "string literal",
+        TokenKind::TemplateHead
+        | TokenKind::TemplateMiddle
+        | TokenKind::TemplateTail
+        | TokenKind::NoSubstitutionTemplateLiteral => "template literal",
+        TokenKind::Const => "'const'",
+        TokenKind::Let => "'let'",
+        TokenKind::Var => "'var'",
+        TokenKind::Function => "'function'",
+        TokenKind::Return => "'return'",
+        TokenKind::OpenParen => "'('",
+        TokenKind::CloseParen => "')'",
+        TokenKind::OpenBrace => "'{'",
+        TokenKind::CloseBrace => "'}'",
+        TokenKind::OpenBracket => "'['",
+        TokenKind::CloseBracket => "']'",
+        TokenKind::Semicolon => "';'",
+        TokenKind::Comma => "','",
+        TokenKind::Colon => "':'",
+        TokenKind::Equals => "'='",
+        TokenKind::Plus => "'+'",
+        TokenKind::Minus => "'-'",
+        TokenKind::Asterisk => "'*'",
+        TokenKind::Slash => "'/'",
+        TokenKind::LessThan => "'<'",
+        TokenKind::GreaterThan => "'>'",
+        _ => "token",
     }
 }
 
@@ -688,5 +816,35 @@ mod tests {
         assert_eq!(inner.op, TokenKind::GreaterThanGreaterThanGreaterThan);
         let first = arena.get_hot(inner.child_a);
         assert_eq!(first.op, TokenKind::GreaterThanGreaterThan);
+    }
+
+    fn parse_diagnostics(code: &str) -> DiagnosticsBag {
+        let tokens = lex_tokens(code);
+        let mut interner = StringInterner::new();
+        let mut arena = AstArena::new();
+        let mut parser = Parser::new(&tokens, code);
+        parser.parse_program(&mut interner, &mut arena);
+        parser.take_diagnostics()
+    }
+
+    #[test]
+    fn test_parser_emits_structured_diagnostics() {
+        let bag = parse_diagnostics("const = 1;");
+        assert!(bag.iter().any(|d| d.code == codes::UNEXPECTED_TOKEN));
+
+        let bag = parse_diagnostics("const x: Array<number = 1;");
+        assert!(bag.iter().any(|d| d.code == codes::MISSING_DELIMITER));
+
+        let bag = parse_diagnostics("const x: = 1;");
+        assert!(bag.iter().any(|d| d.code == codes::UNEXPECTED_TOKEN));
+
+        let bag = parse_diagnostics("const x = + ;");
+        assert!(bag.iter().any(|d| d.code == codes::INVALID_EXPRESSION));
+    }
+
+    #[test]
+    fn test_parser_valid_source_has_no_diagnostics() {
+        let bag = parse_diagnostics("const a: Array<number> = 1; a + 2;");
+        assert!(bag.is_empty(), "unexpected diagnostics: {:?}", bag.as_slice());
     }
 }
