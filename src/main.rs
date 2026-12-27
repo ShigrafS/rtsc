@@ -36,11 +36,32 @@ fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     None
 }
 
+fn json_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn positional_arg(args: &[String], start: usize) -> Option<&str> {
     let mut i = start;
     while i < args.len() {
         let arg = args[i].as_str();
-        if arg == "--format" {
+        if matches!(
+            arg,
+            "--format" | "--seed" | "--fixture" | "--corpus-dir" | "--target" | "--iterations" | "--save-failure"
+        ) {
             i += 2;
             continue;
         }
@@ -127,31 +148,86 @@ fn main() {
             }
         }
         "fuzz" => {
-            let iters: usize = positional_arg(&args, 2)
+            let iters: usize = flag_value(&args, "--iterations")
+                .or_else(|| positional_arg(&args, 2))
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(100);
+            let seed: u64 = flag_value(&args, "--seed")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1234567);
+            let target = match flag_value(&args, "--target") {
+                Some(name) => match rtsc::fuzz::FuzzTarget::from_name(name) {
+                    Some(target) => Some(target),
+                    None => {
+                        eprintln!("Unknown fuzz target '{}'", name);
+                        std::process::exit(2);
+                    }
+                },
+                None => None,
+            };
+            let mut fuzzer = DifferentialFuzzer::new();
+            if let Some(dir) = flag_value(&args, "--corpus-dir") {
+                fuzzer = DifferentialFuzzer::with_corpus_dir(dir);
+            }
 
-            println!(
-                "🔥 Running differential fuzzing & invariant testbed ({} iterations)...",
-                iters
-            );
-            let fuzzer = DifferentialFuzzer::new();
-            match fuzzer.run_fuzz_suite(iters, 1234567) {
+            if format != "json" {
+                println!(
+                    "🔥 Running differential fuzzing & invariant testbed ({} iterations, seed {})...",
+                    iters, seed
+                );
+            }
+            let result = match target {
+                Some(target) => fuzzer.run_target_suite(target, iters, seed),
+                None => fuzzer.run_fuzz_suite_detailed(iters, seed),
+            };
+            match result {
                 Ok(summary) => {
-                    println!(
-                        "✅ All {} fuzzing iterations passed cleanly in {:?}!",
-                        summary.iterations, summary.duration
-                    );
-                    println!(
-                        "   Verified {} tokens across {} bytes ({:.1} MB/s throughput)",
-                        summary.total_tokens,
-                        summary.total_bytes,
-                        (summary.total_bytes as f64 / (1024.0 * 1024.0))
-                            / summary.duration.as_secs_f64().max(0.000001)
-                    );
+                    if format == "json" {
+                        println!(
+                            "{{\"iterations\":{},\"seed\":{},\"total_bytes\":{},\"total_tokens\":{},\"corpus_cases\":{},\"duration_ms\":{:.3},\"passed\":true}}",
+                            summary.iterations,
+                            seed,
+                            summary.total_bytes,
+                            summary.total_tokens,
+                            summary.corpus_cases,
+                            summary.duration.as_secs_f64() * 1000.0
+                        );
+                    } else {
+                        println!(
+                            "✅ All {} fuzzing iterations passed cleanly in {:?}!",
+                            summary.iterations, summary.duration
+                        );
+                        println!(
+                            "   Verified {} tokens across {} bytes ({:.1} MB/s throughput, {} corpus files)",
+                            summary.total_tokens,
+                            summary.total_bytes,
+                            (summary.total_bytes as f64 / (1024.0 * 1024.0))
+                                / summary.duration.as_secs_f64().max(0.000001),
+                            summary.corpus_cases
+                        );
+                    }
                 }
-                Err(err) => {
-                    eprintln!("❌ Fuzz failure detected: {}", err);
+                Err(failure) => {
+                    let minimized = fuzzer.minimize_failure(&failure);
+                    if format == "json" {
+                        println!(
+                            "{{\"passed\":false,\"seed\":{},\"target\":\"{}\",\"message\":{},\"minimized\":{}}}",
+                            failure.seed,
+                            failure.target.name(),
+                            json_escape(&failure.message),
+                            json_escape(&minimized)
+                        );
+                    } else {
+                        eprintln!("❌ Fuzz failure detected: {}", failure);
+                        eprintln!("   Reproduce with: rtsc fuzz --target {} --seed {}", failure.target.name(), failure.seed);
+                        eprintln!("   Minimized input:\n{}", minimized);
+                    }
+                    if args.iter().any(|a| a == "--save-failure") {
+                        match fuzzer.save_reproducer(&failure, &rtsc::fuzz::default_regressions_dir()) {
+                            Ok(path) => eprintln!("   Saved reproducer to {}", path.display()),
+                            Err(err) => eprintln!("   Could not save reproducer: {}", err),
+                        }
+                    }
                     std::process::exit(1);
                 }
             }
