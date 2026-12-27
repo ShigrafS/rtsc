@@ -31,6 +31,7 @@ jobs:
         run: cargo build --release
       - name: Run long fuzz campaign
         run: |
+          set -euo pipefail
           ITERATIONS="${{ github.event.inputs.iterations || '50000' }}"
           SEED="${{ github.event.inputs.seed || '987654321' }}"
           ./target/release/rtsc fuzz "$ITERATIONS" \
