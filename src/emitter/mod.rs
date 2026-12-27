@@ -66,9 +66,9 @@ impl Emitter {
                 self.emit_node(hot.child_a, arena, interner);
                 self.emit_node(hot.child_b, arena, interner);
             }
-            NodeKind::BinaryExpr => {
+            NodeKind::BinaryExpr | NodeKind::AssignmentExpr => {
                 self.emit_node(hot.child_a, arena, interner);
-                self.output.push_str(binary_operator_text(hot.op));
+                self.output.push_str(operator_text(hot.op));
                 self.emit_node(hot.child_b, arena, interner);
             }
             NodeKind::ExprStmt => {
@@ -80,7 +80,7 @@ impl Emitter {
     }
 }
 
-fn binary_operator_text(op: crate::lexer::TokenKind) -> &'static str {
+fn operator_text(op: crate::lexer::TokenKind) -> &'static str {
     use crate::lexer::TokenKind;
 
     match op {
@@ -88,6 +88,20 @@ fn binary_operator_text(op: crate::lexer::TokenKind) -> &'static str {
         TokenKind::LessThanLessThan => " << ",
         TokenKind::GreaterThanGreaterThan => " >> ",
         TokenKind::GreaterThanGreaterThanGreaterThan => " >>> ",
+        TokenKind::Equals => " = ",
+        TokenKind::PlusEquals => " += ",
+        TokenKind::MinusEquals => " -= ",
+        TokenKind::AsteriskEquals => " *= ",
+        TokenKind::AsteriskAsteriskEquals => " **= ",
+        TokenKind::SlashEquals => " /= ",
+        TokenKind::PercentEquals => " %= ",
+        TokenKind::LessThanLessThanEquals => " <<= ",
+        TokenKind::GreaterThanGreaterThanEquals => " >>= ",
+        TokenKind::GreaterThanGreaterThanGreaterThanEquals => " >>>= ",
+        TokenKind::AmpersandEquals => " &= ",
+        TokenKind::BarEquals => " |= ",
+        TokenKind::CaretEquals => " ^= ",
+        TokenKind::QuestionQuestionEquals => " ??= ",
         _ => " + ",
     }
 }
@@ -158,6 +172,13 @@ mod tests {
     fn test_emitter_binary_operators() {
         assert!(emit_single("const x = a << b + c;").contains("const x = a << b + c;"));
         assert!(emit_single("const x = a - b >>> c;").contains("const x = a - b >>> c;"));
+    }
+
+    #[test]
+    fn test_emitter_assignment_expressions() {
+        assert!(emit_single("x += 1;").contains("x += 1;"));
+        assert!(emit_single("x <<= 2;").contains("x <<= 2;"));
+        assert!(emit_single("const y = x = 2;").contains("const y = x = 2;"));
     }
 
     #[test]
