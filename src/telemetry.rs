@@ -369,6 +369,7 @@ pub fn profile_compiler_pipeline_detailed(
     let mut emitter = Emitter::new();
     let emitted = emitter.emit_program(root, &arena, &interner);
     let emit_duration = emit_start.elapsed();
+    diagnostics.merge(&emitter.take_diagnostics());
 
     let total_duration = total_start.elapsed();
     let peak_rss_bytes = get_peak_rss_bytes();

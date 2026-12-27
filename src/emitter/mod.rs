@@ -1,18 +1,41 @@
 // JavaScript and D.TS Emitter / Code Generator module.
 
 use crate::ast::{AstArena, NodeId, NodeKind};
+use crate::diagnostics::{codes, DiagnosticKind, DiagnosticsBag};
 use crate::interner::StringInterner;
 
 #[derive(Default)]
 pub struct Emitter {
     output: String,
+    diagnostics: DiagnosticsBag,
 }
 
 impl Emitter {
     pub fn new() -> Self {
         Self {
             output: String::with_capacity(1024),
+            diagnostics: DiagnosticsBag::new(),
         }
+    }
+
+    /// Structured emission diagnostics collected while generating output.
+    #[inline]
+    pub fn diagnostics(&self) -> &DiagnosticsBag {
+        &self.diagnostics
+    }
+
+    #[inline]
+    pub fn diagnostics_mut(&mut self) -> &mut DiagnosticsBag {
+        &mut self.diagnostics
+    }
+
+    pub fn take_diagnostics(&mut self) -> DiagnosticsBag {
+        std::mem::take(&mut self.diagnostics)
+    }
+
+    #[inline]
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics.has_errors()
     }
 
     pub fn emit_program(&mut self, root: NodeId, arena: &AstArena, interner: &StringInterner) -> String {
@@ -29,6 +52,12 @@ impl Emitter {
                 self.output.push('\n');
                 curr = arena.get_cold(curr).next_stmt;
             }
+        } else {
+            self.diagnostics.error(
+                codes::EMIT_ERROR,
+                arena.get_cold(root).span,
+                DiagnosticKind::InvalidStatement("emission root must be a program"),
+            );
         }
         self.output.clone()
     }
@@ -44,6 +73,12 @@ impl Emitter {
                 self.output.push_str("const ");
                 if let Some(name) = interner.resolve(hot.name) {
                     self.output.push_str(name);
+                } else {
+                    self.diagnostics.error(
+                        codes::EMIT_ERROR,
+                        arena.get_cold(node).span,
+                        DiagnosticKind::InvalidDeclaration("unresolved variable name"),
+                    );
                 }
                 if hot.child_b != NodeId::DUMMY {
                     self.output.push_str(" = ");
@@ -185,5 +220,26 @@ mod tests {
     fn test_emitter_emits_all_program_statements() {
         let emitted = emit_single("const a = 1; const b = a + 2; a + b;");
         assert_eq!(emitted, "const a = 1;\nconst b = a + 2;\na + b;\n");
+    }
+
+    #[test]
+    fn test_emitter_emits_diagnostic_for_invalid_root() {
+        let mut arena = AstArena::new();
+        let node = arena.alloc(
+            crate::ast::HotNode::new(
+                NodeKind::NumericLiteral,
+                NodeId::DUMMY,
+                NodeId::DUMMY,
+                crate::interner::NameId::EMPTY,
+            ),
+            crate::ast::ColdNode::new(crate::span::Span::new(0, 1)),
+        );
+        let mut interner = StringInterner::new();
+        let mut emitter = Emitter::new();
+        emitter.emit_program(node, &arena, &mut interner);
+        assert!(emitter
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == crate::diagnostics::codes::EMIT_ERROR));
     }
 }
