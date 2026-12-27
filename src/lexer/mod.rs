@@ -4,6 +4,9 @@ pub mod kind;
 
 pub use kind::TokenKind;
 
+use crate::diagnostics::{codes, DiagnosticKind, DiagnosticsBag};
+use crate::span::Span;
+
 // Compact 12-byte Token structure layout. Zero heap allocations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
@@ -73,6 +76,7 @@ pub struct Lexer<'a> {
     async_declaration: Option<bool>,
     case_header: Option<CaseHeader>,
     case_colon: bool,
+    diagnostics: DiagnosticsBag,
 }
 
 impl<'a> Lexer<'a> {
@@ -98,7 +102,29 @@ impl<'a> Lexer<'a> {
             async_declaration: None,
             case_header: None,
             case_colon: false,
+            diagnostics: DiagnosticsBag::new(),
         }
+    }
+
+    /// Structured diagnostics collected while scanning. Diagnostics are only
+    /// allocated on error paths; the ASCII fast path stays allocation-free.
+    #[inline]
+    pub fn diagnostics(&self) -> &DiagnosticsBag {
+        &self.diagnostics
+    }
+
+    #[inline]
+    pub fn diagnostics_mut(&mut self) -> &mut DiagnosticsBag {
+        &mut self.diagnostics
+    }
+
+    pub fn take_diagnostics(&mut self) -> DiagnosticsBag {
+        std::mem::take(&mut self.diagnostics)
+    }
+
+    #[inline]
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics.has_errors()
     }
 
     #[inline(always)]
@@ -179,6 +205,13 @@ impl<'a> Lexer<'a> {
                 _ => Token::new(TokenKind::Unknown, start, self.pos as u32),
             };
 
+            if token.kind == TokenKind::Unknown {
+                self.diagnostics.error(
+                    codes::INVALID_CHARACTER,
+                    Span::new(token.start, token.end),
+                    DiagnosticKind::InvalidCharacter,
+                );
+            }
             if token.kind == TokenKind::LineBreak {
                 self.after_line_break = true;
             }
@@ -426,13 +459,21 @@ impl<'a> Lexer<'a> {
             match next {
                 b'x' | b'X' => {
                     self.pos += 1;
+                    let digits_start = self.pos;
+                    let mut has_digit = false;
                     while self.pos < self.end {
                         let b = self.src[self.pos];
-                        if b.is_ascii_hexdigit() || b == b'_' {
+                        if b.is_ascii_hexdigit() {
+                            has_digit = true;
+                            self.pos += 1;
+                        } else if b == b'_' {
                             self.pos += 1;
                         } else {
                             break;
                         }
+                    }
+                    if !has_digit {
+                        self.record_invalid_number(start, digits_start);
                     }
                     if self.pos < self.end && self.src[self.pos] == b'n' {
                         self.pos += 1;
@@ -441,13 +482,21 @@ impl<'a> Lexer<'a> {
                 }
                 b'b' | b'B' => {
                     self.pos += 1;
+                    let digits_start = self.pos;
+                    let mut has_digit = false;
                     while self.pos < self.end {
                         let b = self.src[self.pos];
-                        if b == b'0' || b == b'1' || b == b'_' {
+                        if b == b'0' || b == b'1' {
+                            has_digit = true;
+                            self.pos += 1;
+                        } else if b == b'_' {
                             self.pos += 1;
                         } else {
                             break;
                         }
+                    }
+                    if !has_digit {
+                        self.record_invalid_number(start, digits_start);
                     }
                     if self.pos < self.end && self.src[self.pos] == b'n' {
                         self.pos += 1;
@@ -456,13 +505,21 @@ impl<'a> Lexer<'a> {
                 }
                 b'o' | b'O' => {
                     self.pos += 1;
+                    let digits_start = self.pos;
+                    let mut has_digit = false;
                     while self.pos < self.end {
                         let b = self.src[self.pos];
-                        if (b'0'..=b'7').contains(&b) || b == b'_' {
+                        if (b'0'..=b'7').contains(&b) {
+                            has_digit = true;
+                            self.pos += 1;
+                        } else if b == b'_' {
                             self.pos += 1;
                         } else {
                             break;
                         }
+                    }
+                    if !has_digit {
+                        self.record_invalid_number(start, digits_start);
                     }
                     if self.pos < self.end && self.src[self.pos] == b'n' {
                         self.pos += 1;
@@ -529,13 +586,16 @@ impl<'a> Lexer<'a> {
 
     #[inline(always)]
     fn scan_string(&mut self, start: u32, quote: u8) -> Token {
+        let mut closed = false;
         while self.pos < self.end {
             let b = self.src[self.pos];
             if b == quote {
                 self.pos += 1;
+                closed = true;
                 break;
             }
             if b == b'\\' {
+                let escape_start = self.pos;
                 self.pos += 1;
                 if self.pos < self.end {
                     // Backslash escapes the next code unit, including CRLF line continuations.
@@ -545,7 +605,11 @@ impl<'a> Lexer<'a> {
                     {
                         self.pos += 2;
                     } else {
+                        let escaped = self.src[self.pos];
                         self.pos += 1;
+                        if !is_valid_escape(escaped) {
+                            self.record_invalid_escape(escape_start as u32, self.pos as u32);
+                        }
                     }
                 }
                 continue;
@@ -556,50 +620,93 @@ impl<'a> Lexer<'a> {
             }
             self.pos += 1;
         }
+        if !closed {
+            self.diagnostics.error(
+                codes::UNTERMINATED_STRING,
+                Span::new(start, self.pos as u32),
+                DiagnosticKind::UnterminatedString,
+            );
+        }
         Token::new(TokenKind::StringLiteral, start, self.pos as u32)
     }
 
     #[inline(always)]
     fn scan_template(&mut self, start: u32) -> Token {
-        let is_template_head = self.scan_template_body();
-        let kind = if is_template_head {
-            self.push_template_substitution();
-            TokenKind::TemplateHead
-        } else {
-            TokenKind::NoSubstitutionTemplateLiteral
+        let end = self.scan_template_body();
+        let kind = match end {
+            TemplateEnd::Substitution => {
+                self.push_template_substitution();
+                TokenKind::TemplateHead
+            }
+            TemplateEnd::Eof => {
+                self.diagnostics.error(
+                    codes::UNTERMINATED_TEMPLATE,
+                    Span::new(start, self.pos as u32),
+                    DiagnosticKind::UnterminatedTemplate,
+                );
+                TokenKind::NoSubstitutionTemplateLiteral
+            }
+            TemplateEnd::Backtick => TokenKind::NoSubstitutionTemplateLiteral,
         };
         Token::new(kind, start, self.pos as u32)
     }
 
     // Scans a template piece from its opening backtick or leading `}` up to the
-    // closing backtick or the next `${`. Returns true when it ends with `${`.
+    // closing backtick or the next `${`.
     #[inline(always)]
-    fn scan_template_body(&mut self) -> bool {
+    fn scan_template_body(&mut self) -> TemplateEnd {
         while self.pos < self.end {
             let b = self.bump();
             if b == b'`' {
-                return false;
+                return TemplateEnd::Backtick;
             }
             if b == b'$' && self.pos < self.end && self.src[self.pos] == b'{' {
                 self.bump();
-                return true;
+                return TemplateEnd::Substitution;
             }
             if b == b'\\' && self.pos < self.end {
                 self.bump();
             }
         }
-        false
+        TemplateEnd::Eof
     }
 
     // Scans the rest of a template after the `}` that ends a `${...}` substitution.
     #[inline(always)]
     fn scan_template_continuation(&mut self, start: u32) -> Token {
-        if self.scan_template_body() {
-            self.push_template_substitution();
-            Token::new(TokenKind::TemplateMiddle, start, self.pos as u32)
-        } else {
-            Token::new(TokenKind::TemplateTail, start, self.pos as u32)
+        match self.scan_template_body() {
+            TemplateEnd::Substitution => {
+                self.push_template_substitution();
+                Token::new(TokenKind::TemplateMiddle, start, self.pos as u32)
+            }
+            TemplateEnd::Backtick => Token::new(TokenKind::TemplateTail, start, self.pos as u32),
+            TemplateEnd::Eof => {
+                self.diagnostics.error(
+                    codes::UNTERMINATED_TEMPLATE,
+                    Span::new(start, self.pos as u32),
+                    DiagnosticKind::UnterminatedTemplate,
+                );
+                Token::new(TokenKind::TemplateTail, start, self.pos as u32)
+            }
         }
+    }
+
+    #[inline(always)]
+    fn record_invalid_escape(&mut self, start: u32, end: u32) {
+        self.diagnostics.error(
+            codes::INVALID_ESCAPE,
+            Span::new(start, end),
+            DiagnosticKind::InvalidEscape,
+        );
+    }
+
+    #[inline(always)]
+    fn record_invalid_number(&mut self, start: u32, end: usize) {
+        self.diagnostics.error(
+            codes::INVALID_NUMERIC_LITERAL,
+            Span::new(start, end as u32),
+            DiagnosticKind::InvalidNumericLiteral,
+        );
     }
 
     #[inline(always)]
@@ -749,11 +856,20 @@ impl<'a> Lexer<'a> {
 
     #[inline(always)]
     fn scan_multi_line_comment(&mut self, start: u32) -> Token {
+        let mut closed = false;
         while self.pos < self.end {
             if self.bump() == b'*' && self.peek_byte() == b'/' {
                 self.bump();
+                closed = true;
                 break;
             }
+        }
+        if !closed {
+            self.diagnostics.error(
+                codes::UNTERMINATED_COMMENT,
+                Span::new(start, self.pos as u32),
+                DiagnosticKind::UnterminatedComment,
+            );
         }
         Token::new(TokenKind::MultiLineComment, start, self.pos as u32)
     }
@@ -1007,6 +1123,22 @@ impl<'a> Lexer<'a> {
 
         Token::new(TokenKind::Unknown, start, self.pos as u32)
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TemplateEnd {
+    Backtick,
+    Substitution,
+    Eof,
+}
+
+#[inline]
+fn is_valid_escape(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'\\' | b'\'' | b'"' | b'`' | b'b' | b'f' | b'n' | b'r' | b't' | b'v' | b'0'
+            | b'x' | b'u' | b'\n' | b'\r'
+    )
 }
 
 // Decides whether `class` or `function` starts a declaration instead of an
@@ -1753,5 +1885,47 @@ mod tests {
                 TokenKind::Identifier,
             ]
         );
+    }
+
+    fn lex_and_diagnostics(code: &str) -> DiagnosticsBag {
+        let mut lexer = Lexer::new(code);
+        lexer.skip_trivia = true;
+        loop {
+            let tok = lexer.next_token();
+            if tok.kind == TokenKind::Eof {
+                break;
+            }
+        }
+        lexer.take_diagnostics()
+    }
+
+    #[test]
+    fn test_lexer_emits_unterminated_diagnostics() {
+        let bag = lex_and_diagnostics("const s = \"abc\n");
+        assert!(bag.iter().any(|d| d.code == crate::diagnostics::codes::UNTERMINATED_STRING));
+
+        let bag = lex_and_diagnostics("const t = `abc");
+        assert!(bag.iter().any(|d| d.code == crate::diagnostics::codes::UNTERMINATED_TEMPLATE));
+
+        let bag = lex_and_diagnostics("/* never closed");
+        assert!(bag.iter().any(|d| d.code == crate::diagnostics::codes::UNTERMINATED_COMMENT));
+    }
+
+    #[test]
+    fn test_lexer_emits_invalid_escape_number_and_character() {
+        let bag = lex_and_diagnostics("const s = \"\\q\";");
+        assert!(bag.iter().any(|d| d.code == crate::diagnostics::codes::INVALID_ESCAPE));
+
+        let bag = lex_and_diagnostics("const n = 0x;");
+        assert!(bag.iter().any(|d| d.code == crate::diagnostics::codes::INVALID_NUMERIC_LITERAL));
+
+        let bag = lex_and_diagnostics("const x = #;");
+        assert!(bag.iter().any(|d| d.code == crate::diagnostics::codes::INVALID_CHARACTER));
+    }
+
+    #[test]
+    fn test_lexer_valid_source_has_no_diagnostics() {
+        let bag = lex_and_diagnostics("const s = \"hello\\n\"; const t = `a${x}b`;");
+        assert!(bag.is_empty(), "unexpected diagnostics: {:?}", bag.as_slice());
     }
 }
