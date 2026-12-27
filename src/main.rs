@@ -24,6 +24,18 @@ fn format_arg(args: &[String]) -> &str {
     "text"
 }
 
+fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    for i in 0..args.len() {
+        if args[i] == flag {
+            return args.get(i + 1).map(|s| s.as_str());
+        }
+        if let Some(value) = args[i].strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')) {
+            return Some(value);
+        }
+    }
+    None
+}
+
 fn positional_arg(args: &[String], start: usize) -> Option<&str> {
     let mut i = start;
     while i < args.len() {
@@ -145,21 +157,43 @@ fn main() {
             }
         }
         "profile" => {
-            let file_path = positional_arg(&args, 2).unwrap_or("src/index.ts");
-            let source = match fs::read_to_string(file_path) {
-                Ok(content) => content,
-                Err(_) => {
-                    // Fallback to synthetic multi-statement TS source for profiling demo
-                    let mut s = String::new();
-                    for i in 0..500 {
-                        s.push_str(&format!("const item_{} = {} + {};\n", i, i, i * 2));
+            let fixture_name = flag_value(&args, "--fixture");
+            let (source, label) = if let Some(name) = fixture_name {
+                match rtsc::fixtures::representative_workloads()
+                    .into_iter()
+                    .find(|fixture| fixture.name == name)
+                {
+                    Some(fixture) => (fixture.source, Some(fixture.name)),
+                    None => {
+                        eprintln!("Unknown fixture '{}'", name);
+                        std::process::exit(2);
                     }
-                    s
                 }
+            } else {
+                let file_path = positional_arg(&args, 2).unwrap_or("src/index.ts");
+                let source = match fs::read_to_string(file_path) {
+                    Ok(content) => content,
+                    Err(_) => {
+                        // Fallback to synthetic multi-statement TS source for profiling demo
+                        let mut s = String::new();
+                        for i in 0..500 {
+                            s.push_str(&format!("const item_{} = {} + {};\n", i, i, i * 2));
+                        }
+                        s
+                    }
+                };
+                (source, None)
             };
             let (metrics, _) = rtsc::telemetry::profile_compiler_pipeline(&source);
             if format == "json" {
-                println!("{}", metrics.to_json());
+                let mut json = metrics.to_json();
+                if let Some(label) = label {
+                    if json.ends_with('}') {
+                        json.pop();
+                        json.push_str(&format!(",\"workload\":\"{}\"}}", label));
+                    }
+                }
+                println!("{}", json);
             } else {
                 println!(
                     "📊 Profiling compiler pipeline across {} bytes of TypeScript...",

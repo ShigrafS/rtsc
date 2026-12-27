@@ -3,6 +3,7 @@ pub mod binder;
 pub mod checker;
 pub mod diagnostics;
 pub mod emitter;
+pub mod fixtures;
 pub mod fuzz;
 pub mod interner;
 pub mod lexer;
