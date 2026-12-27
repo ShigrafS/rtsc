@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 use crate::ast::{AstArena, NodeId, NodeKind};
+use crate::diagnostics::{codes, DiagnosticKind, DiagnosticsBag};
 use crate::interner::NameId;
+use crate::lexer::TokenKind;
+use crate::span::Span;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TypeId(pub u32);
@@ -41,6 +44,7 @@ pub struct RelationKey {
 pub struct TypeChecker {
     types: Vec<TypeKind>,
     assignability_cache: HashMap<RelationKey, bool>,
+    diagnostics: DiagnosticsBag,
 }
 
 impl Default for TypeChecker {
@@ -48,6 +52,7 @@ impl Default for TypeChecker {
         let mut checker = Self {
             types: Vec::with_capacity(256),
             assignability_cache: HashMap::with_capacity(1024),
+            diagnostics: DiagnosticsBag::new(),
         };
         // Register canonical built-in primitives
         checker.types.push(TypeKind::Any);       // 0
@@ -65,6 +70,57 @@ impl Default for TypeChecker {
 impl TypeChecker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Structured type-checking diagnostics collected during checking.
+    #[inline]
+    pub fn diagnostics(&self) -> &DiagnosticsBag {
+        &self.diagnostics
+    }
+
+    #[inline]
+    pub fn diagnostics_mut(&mut self) -> &mut DiagnosticsBag {
+        &mut self.diagnostics
+    }
+
+    pub fn take_diagnostics(&mut self) -> DiagnosticsBag {
+        std::mem::take(&mut self.diagnostics)
+    }
+
+    #[inline]
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics.has_errors()
+    }
+
+    /// Assignability check that emits a structured `TypeMismatch` diagnostic
+    /// when the source type is not assignable to the target type.
+    pub fn check_assignable(&mut self, source: TypeId, target: TypeId, span: Span) -> bool {
+        let ok = self.is_assignable(source, target);
+        if !ok {
+            self.diagnostics.error(
+                codes::TYPE_MISMATCH,
+                span,
+                DiagnosticKind::TypeMismatch {
+                    expected: target,
+                    found: source,
+                },
+            );
+        }
+        ok
+    }
+
+    /// Emits an incompatible-return diagnostic when a returned value cannot be
+    /// assigned to the declared return type.
+    pub fn check_return(&mut self, expected: TypeId, found: TypeId, span: Span) -> bool {
+        let ok = self.is_assignable(found, expected);
+        if !ok {
+            self.diagnostics.error(
+                codes::INCOMPATIBLE_RETURN_TYPE,
+                span,
+                DiagnosticKind::IncompatibleReturn { expected, found },
+            );
+        }
+        ok
     }
 
     pub fn get_type(&self, id: TypeId) -> Option<&TypeKind> {
@@ -101,14 +157,106 @@ impl TypeChecker {
         let hot = arena.get_hot(node);
         match hot.kind {
             NodeKind::NumericLiteral => TypeId::NUMBER,
-            NodeKind::StringLiteral | NodeKind::TemplateLiteral => TypeId::STRING,
-            NodeKind::BinaryExpr => TypeId::NUMBER,
+            NodeKind::StringLiteral => TypeId::STRING,
+            NodeKind::TemplateLiteral => {
+                self.check_node(hot.child_a, arena);
+                self.check_node(hot.child_b, arena);
+                TypeId::STRING
+            }
+            NodeKind::BinaryExpr => {
+                let left = self.check_node(hot.child_a, arena);
+                let right = self.check_node(hot.child_b, arena);
+                if !binary_operands_valid(hot.op, left, right) {
+                    self.diagnostics.error(
+                        codes::INVALID_OPERATOR_OPERANDS,
+                        arena.get_cold(node).span,
+                        DiagnosticKind::InvalidOperatorOperands {
+                            operator: operator_text(hot.op),
+                        },
+                    );
+                }
+                TypeId::NUMBER
+            }
             NodeKind::AssignmentExpr => {
                 let right = hot.child_b;
-                self.check_node(right, arena)
+                let right_ty = self.check_node(right, arena);
+                let left_ty = self.check_node(hot.child_a, arena);
+                if matches!(left_ty, TypeId::NUMBER | TypeId::STRING | TypeId::BOOLEAN) {
+                    let _ = self.check_assignable(right_ty, left_ty, arena.get_cold(node).span);
+                }
+                right_ty
+            }
+            NodeKind::CallExpr => {
+                if hot.child_a == NodeId::DUMMY {
+                    self.diagnostics.error(
+                        codes::INVALID_CALL,
+                        arena.get_cold(node).span,
+                        DiagnosticKind::InvalidCall,
+                    );
+                } else {
+                    self.check_node(hot.child_a, arena);
+                }
+                self.check_node(hot.child_b, arena);
+                TypeId::ANY
+            }
+            NodeKind::ExprStmt | NodeKind::VariableDecl | NodeKind::BlockStmt | NodeKind::ReturnStmt => {
+                self.check_node(hot.child_a, arena);
+                if hot.kind == NodeKind::VariableDecl {
+                    self.check_node(hot.child_b, arena);
+                }
+                TypeId::VOID
             }
             _ => TypeId::ANY,
         }
+    }
+}
+
+fn binary_operands_valid(op: TokenKind, left: TypeId, right: TypeId) -> bool {
+    let numeric = |ty: TypeId| {
+        matches!(ty, TypeId::ANY | TypeId::UNKNOWN | TypeId::NUMBER)
+    };
+    match op {
+        TokenKind::Plus => {
+            numeric(left) && numeric(right)
+                || (left == TypeId::STRING && right == TypeId::STRING)
+                || left == TypeId::ANY
+                || right == TypeId::ANY
+        }
+        TokenKind::Minus
+        | TokenKind::Asterisk
+        | TokenKind::AsteriskAsterisk
+        | TokenKind::Slash
+        | TokenKind::Percent
+        | TokenKind::AsteriskEquals
+        | TokenKind::SlashEquals
+        | TokenKind::PercentEquals
+        | TokenKind::AsteriskAsteriskEquals
+        | TokenKind::Ampersand
+        | TokenKind::Bar
+        | TokenKind::Caret
+        | TokenKind::LessThanLessThan
+        | TokenKind::GreaterThanGreaterThan
+        | TokenKind::GreaterThanGreaterThanGreaterThan => numeric(left) && numeric(right),
+        _ => true,
+    }
+}
+
+fn operator_text(op: TokenKind) -> &'static str {
+    match op {
+        TokenKind::Plus | TokenKind::PlusEquals => "+",
+        TokenKind::Minus | TokenKind::MinusEquals => "-",
+        TokenKind::Asterisk | TokenKind::AsteriskEquals => "*",
+        TokenKind::AsteriskAsterisk | TokenKind::AsteriskAsteriskEquals => "**",
+        TokenKind::Slash | TokenKind::SlashEquals => "/",
+        TokenKind::Percent | TokenKind::PercentEquals => "%",
+        TokenKind::Ampersand | TokenKind::AmpersandEquals => "&",
+        TokenKind::Bar | TokenKind::BarEquals => "|",
+        TokenKind::Caret | TokenKind::CaretEquals => "^",
+        TokenKind::LessThanLessThan | TokenKind::LessThanLessThanEquals => "<<",
+        TokenKind::GreaterThanGreaterThan | TokenKind::GreaterThanGreaterThanEquals => ">>",
+        TokenKind::GreaterThanGreaterThanGreaterThan | TokenKind::GreaterThanGreaterThanGreaterThanEquals => ">>>",
+        TokenKind::Equals => "=",
+        _ => "operator",
     }
 }
 
@@ -166,5 +314,48 @@ mod tests {
         );
         let mut checker = TypeChecker::new();
         assert_eq!(checker.check_node(node, &arena), TypeId::STRING);
+    }
+
+    #[test]
+    fn test_checker_emits_type_mismatch_and_return_diagnostics() {
+        let mut checker = TypeChecker::new();
+        assert!(!checker.check_assignable(TypeId::STRING, TypeId::NUMBER, Span::new(0, 1)));
+        assert!(checker
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == codes::TYPE_MISMATCH));
+        assert!(!checker.check_return(TypeId::NUMBER, TypeId::STRING, Span::new(0, 1)));
+        assert!(checker
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == codes::INCOMPATIBLE_RETURN_TYPE));
+    }
+
+    #[test]
+    fn test_checker_emits_invalid_operator_operands() {
+        use crate::ast::{AstArena, ColdNode, HotNode, NodeId, NodeKind};
+        use crate::interner::NameId;
+        use crate::span::Span;
+
+        let mut arena = AstArena::new();
+        let left = arena.alloc(
+            HotNode::new(NodeKind::StringLiteral, NodeId::DUMMY, NodeId::DUMMY, NameId(1)),
+            ColdNode::new(Span::new(0, 3)),
+        );
+        let right = arena.alloc(
+            HotNode::new(NodeKind::NumericLiteral, NodeId::DUMMY, NodeId::DUMMY, NameId(2)),
+            ColdNode::new(Span::new(6, 7)),
+        );
+        let bin = arena.alloc(
+            HotNode::new(NodeKind::BinaryExpr, left, right, NameId::EMPTY)
+                .with_op(TokenKind::Minus),
+            ColdNode::new(Span::new(0, 7)),
+        );
+        let mut checker = TypeChecker::new();
+        checker.check_node(bin, &arena);
+        assert!(checker
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == codes::INVALID_OPERATOR_OPERANDS));
     }
 }
