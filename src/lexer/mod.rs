@@ -37,6 +37,14 @@ struct ClassHeader {
 }
 
 #[derive(Clone, Copy)]
+struct FunctionHeader {
+    is_declaration: bool,
+    paren_depth: usize,
+    bracket_depth: usize,
+    brace_depth: usize,
+}
+
+#[derive(Clone, Copy)]
 struct CaseHeader {
     paren_depth: usize,
     bracket_depth: usize,
@@ -61,6 +69,8 @@ pub struct Lexer<'a> {
     bracket_depth: usize,
     after_line_break: bool,
     class_header: Option<ClassHeader>,
+    function_header: Option<FunctionHeader>,
+    async_declaration: Option<bool>,
     case_header: Option<CaseHeader>,
     case_colon: bool,
 }
@@ -84,6 +94,8 @@ impl<'a> Lexer<'a> {
             bracket_depth: 0,
             after_line_break: false,
             class_header: None,
+            function_header: None,
+            async_declaration: None,
             case_header: None,
             case_colon: false,
         }
@@ -242,8 +254,25 @@ impl<'a> Lexer<'a> {
             }
             TokenKind::Class => {
                 let is_declaration =
-                    class_starts_declaration(self.prev_significant, self.after_line_break);
+                    starts_declaration(self.prev_significant, self.after_line_break);
                 self.class_header = Some(ClassHeader {
+                    is_declaration,
+                    paren_depth: self.paren_depth,
+                    bracket_depth: self.bracket_depth,
+                    brace_depth: self.brace_depth,
+                });
+            }
+            TokenKind::Async => {
+                self.async_declaration =
+                    Some(starts_declaration(self.prev_significant, self.after_line_break));
+            }
+            TokenKind::Function => {
+                let is_declaration = if self.prev_significant == Some(TokenKind::Async) {
+                    self.async_declaration.unwrap_or(true)
+                } else {
+                    starts_declaration(self.prev_significant, self.after_line_break)
+                };
+                self.function_header = Some(FunctionHeader {
                     is_declaration,
                     paren_depth: self.paren_depth,
                     bracket_depth: self.bracket_depth,
@@ -588,10 +617,20 @@ impl<'a> Lexer<'a> {
                 && self.bracket_depth == header.bracket_depth
                 && self.brace_depth == header.brace_depth
         });
+        let is_function_body = self.function_header.is_some_and(|header| {
+            self.paren_depth == header.paren_depth
+                && self.bracket_depth == header.bracket_depth
+                && self.brace_depth == header.brace_depth
+        });
         if self.brace_depth < MAX_DELIMITER_NESTING {
             let starts_block = if is_class_body {
                 let is_declaration = self.class_header.is_some_and(|header| header.is_declaration);
                 self.class_header = None;
+                is_declaration
+            } else if is_function_body {
+                let is_declaration =
+                    self.function_header.is_some_and(|header| header.is_declaration);
+                self.function_header = None;
                 is_declaration
             } else if self.case_colon {
                 true
@@ -963,12 +1002,12 @@ impl<'a> Lexer<'a> {
     }
 }
 
-// Decides whether `class` starts a declaration instead of a class expression.
-// Same-line class expressions follow `=`, `(`, `return`, and similar tokens.
-// A line break makes the class a declaration unless the previous token expects
-// a continuation.
+// Decides whether `class` or `function` starts a declaration instead of an
+// expression. Same-line expressions follow `=`, `(`, `return`, and similar
+// tokens. A line break makes it a declaration unless the previous token
+// expects a continuation.
 #[inline]
-fn class_starts_declaration(prev: Option<TokenKind>, after_line_break: bool) -> bool {
+fn starts_declaration(prev: Option<TokenKind>, after_line_break: bool) -> bool {
     match prev {
         None => true,
         Some(
@@ -988,7 +1027,8 @@ fn class_starts_declaration(prev: Option<TokenKind>, after_line_break: bool) -> 
     }
 }
 
-// Decides whether a line break before a class can still continue an expression.
+// Decides whether a line break before a class or function can still continue an
+// expression.
 #[inline]
 fn continues_expression(kind: TokenKind) -> bool {
     matches!(
@@ -1065,8 +1105,7 @@ fn brace_starts_block(prev: Option<TokenKind>) -> bool {
             | TokenKind::Else
             | TokenKind::Do
             | TokenKind::Try
-            | TokenKind::Finally
-            | TokenKind::Arrow,
+            | TokenKind::Finally,
         ) => true,
         Some(_) => false,
     }
@@ -1540,6 +1579,34 @@ mod tests {
             .map(|(_, text)| *text)
             .collect();
         assert_eq!(regexes, vec!["/re/", "/b/"]);
+    }
+
+    #[test]
+    fn test_regex_after_function_declaration_braces() {
+        let code = "function f() {} /re/; async function g() {} /b/;";
+        let tokens = collect_tokens(code, true);
+        let regexes: Vec<&str> = tokens
+            .iter()
+            .filter(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral)
+            .map(|(_, text)| *text)
+            .collect();
+        assert_eq!(regexes, vec!["/re/", "/b/"]);
+    }
+
+    #[test]
+    fn test_regex_after_function_and_arrow_expressions_uses_division() {
+        let code = "const f = function() {} / 2; const g = () => {} / 2; const h = async function() {} / 2;";
+        let tokens = collect_tokens(code, true);
+        assert!(
+            tokens
+                .iter()
+                .any(|(kind, text)| *kind == TokenKind::Slash && *text == "/")
+        );
+        assert!(
+            !tokens
+                .iter()
+                .any(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral)
+        );
     }
 
     #[test]
