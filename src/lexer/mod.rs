@@ -28,6 +28,14 @@ impl Token {
 const MAX_TEMPLATE_NESTING: usize = 32;
 const MAX_DELIMITER_NESTING: usize = 32;
 
+#[derive(Clone, Copy)]
+struct ClassHeader {
+    is_declaration: bool,
+    paren_depth: usize,
+    bracket_depth: usize,
+    brace_depth: usize,
+}
+
 pub struct Lexer<'a> {
     src: &'a [u8],
     pos: usize,
@@ -42,6 +50,9 @@ pub struct Lexer<'a> {
     brace_is_block: [bool; MAX_DELIMITER_NESTING],
     brace_depth: usize,
     regex_after_brace: bool,
+    bracket_depth: usize,
+    after_line_break: bool,
+    class_header: Option<ClassHeader>,
 }
 
 impl<'a> Lexer<'a> {
@@ -60,6 +71,9 @@ impl<'a> Lexer<'a> {
             brace_is_block: [false; MAX_DELIMITER_NESTING],
             brace_depth: 0,
             regex_after_brace: false,
+            bracket_depth: 0,
+            after_line_break: false,
+            class_header: None,
         }
     }
 
@@ -141,6 +155,9 @@ impl<'a> Lexer<'a> {
                 _ => Token::new(TokenKind::Unknown, start, self.pos as u32),
             };
 
+            if token.kind == TokenKind::LineBreak {
+                self.after_line_break = true;
+            }
             if token.kind.is_trivia() {
                 if self.skip_trivia {
                     continue;
@@ -149,6 +166,7 @@ impl<'a> Lexer<'a> {
                 return token;
             }
 
+            self.track_regex_context(token.kind);
             if token.kind != TokenKind::CloseParen {
                 self.regex_after_paren = false;
             }
@@ -156,7 +174,40 @@ impl<'a> Lexer<'a> {
                 self.regex_after_brace = false;
             }
             self.prev_significant = Some(token.kind);
+            self.after_line_break = false;
             return token;
+        }
+    }
+
+    // Tracks declaration headers and blocks that the previous-token check
+    // cannot tell apart from object literals.
+    fn track_regex_context(&mut self, kind: TokenKind) {
+        match kind {
+            TokenKind::OpenBracket => {
+                self.bracket_depth = self.bracket_depth.saturating_add(1);
+            }
+            TokenKind::CloseBracket => {
+                self.bracket_depth = self.bracket_depth.saturating_sub(1);
+            }
+            TokenKind::Class => {
+                let is_declaration =
+                    class_starts_declaration(self.prev_significant, self.after_line_break);
+                self.class_header = Some(ClassHeader {
+                    is_declaration,
+                    paren_depth: self.paren_depth,
+                    bracket_depth: self.bracket_depth,
+                    brace_depth: self.brace_depth,
+                });
+            }
+            TokenKind::Interface | TokenKind::Enum => {
+                self.class_header = Some(ClassHeader {
+                    is_declaration: true,
+                    paren_depth: self.paren_depth,
+                    bracket_depth: self.bracket_depth,
+                    brace_depth: self.brace_depth,
+                });
+            }
+            _ => {}
         }
     }
 
@@ -471,8 +522,20 @@ impl<'a> Lexer<'a> {
             let depth = &mut self.template_depths[self.template_nesting - 1];
             *depth = depth.saturating_add(1);
         }
+        let is_class_body = self.class_header.is_some_and(|header| {
+            self.paren_depth == header.paren_depth
+                && self.bracket_depth == header.bracket_depth
+                && self.brace_depth == header.brace_depth
+        });
         if self.brace_depth < MAX_DELIMITER_NESTING {
-            self.brace_is_block[self.brace_depth] = brace_starts_block(self.prev_significant);
+            let starts_block = if is_class_body {
+                let is_declaration = self.class_header.is_some_and(|header| header.is_declaration);
+                self.class_header = None;
+                is_declaration
+            } else {
+                brace_starts_block(self.prev_significant)
+            };
+            self.brace_is_block[self.brace_depth] = starts_block;
             self.brace_depth += 1;
         }
         Token::new(TokenKind::OpenBrace, start, self.pos as u32)
@@ -835,6 +898,92 @@ impl<'a> Lexer<'a> {
 
         Token::new(TokenKind::Unknown, start, self.pos as u32)
     }
+}
+
+// Decides whether `class` starts a declaration instead of a class expression.
+// Same-line class expressions follow `=`, `(`, `return`, and similar tokens.
+// A line break makes the class a declaration unless the previous token expects
+// a continuation.
+#[inline]
+fn class_starts_declaration(prev: Option<TokenKind>, after_line_break: bool) -> bool {
+    match prev {
+        None => true,
+        Some(
+            TokenKind::Semicolon
+            | TokenKind::OpenBrace
+            | TokenKind::CloseBrace
+            | TokenKind::Else
+            | TokenKind::Export
+            | TokenKind::Default
+            | TokenKind::At
+            | TokenKind::Do
+            | TokenKind::Try
+            | TokenKind::Finally,
+        ) => true,
+        Some(kind) if after_line_break => !continues_expression(kind),
+        Some(_) => false,
+    }
+}
+
+// Decides whether a line break before a class can still continue an expression.
+#[inline]
+fn continues_expression(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Equals
+            | TokenKind::Plus
+            | TokenKind::Minus
+            | TokenKind::Asterisk
+            | TokenKind::Slash
+            | TokenKind::Percent
+            | TokenKind::AsteriskAsterisk
+            | TokenKind::Ampersand
+            | TokenKind::Bar
+            | TokenKind::Caret
+            | TokenKind::LessThan
+            | TokenKind::GreaterThan
+            | TokenKind::LessThanEquals
+            | TokenKind::GreaterThanEquals
+            | TokenKind::EqualsEquals
+            | TokenKind::ExclamationEquals
+            | TokenKind::EqualsEqualsEquals
+            | TokenKind::ExclamationEqualsEquals
+            | TokenKind::AmpersandAmpersand
+            | TokenKind::BarBar
+            | TokenKind::QuestionQuestion
+            | TokenKind::PlusEquals
+            | TokenKind::MinusEquals
+            | TokenKind::AsteriskEquals
+            | TokenKind::AsteriskAsteriskEquals
+            | TokenKind::SlashEquals
+            | TokenKind::PercentEquals
+            | TokenKind::LessThanLessThan
+            | TokenKind::GreaterThanGreaterThan
+            | TokenKind::GreaterThanGreaterThanGreaterThan
+            | TokenKind::LessThanLessThanEquals
+            | TokenKind::GreaterThanGreaterThanEquals
+            | TokenKind::GreaterThanGreaterThanGreaterThanEquals
+            | TokenKind::AmpersandEquals
+            | TokenKind::BarEquals
+            | TokenKind::CaretEquals
+            | TokenKind::QuestionQuestionEquals
+            | TokenKind::OpenParen
+            | TokenKind::Comma
+            | TokenKind::OpenBracket
+            | TokenKind::Colon
+            | TokenKind::Question
+            | TokenKind::Arrow
+            | TokenKind::Return
+            | TokenKind::Throw
+            | TokenKind::New
+            | TokenKind::TypeOf
+            | TokenKind::Delete
+            | TokenKind::Void
+            | TokenKind::Await
+            | TokenKind::Yield
+            | TokenKind::In
+            | TokenKind::InstanceOf
+    )
 }
 
 // Decides whether `{` starts a block statement instead of an object literal.
@@ -1284,6 +1433,42 @@ mod tests {
             .map(|(_, text)| *text)
             .collect();
         assert_eq!(regexes, vec!["/re/", "/b/"]);
+    }
+
+    #[test]
+    fn test_regex_after_class_declaration_braces() {
+        let code = "class A {} /re/.test(z); class B { m() {} } /b/; interface I {} /i/; enum E { A } /e/;";
+        let tokens = collect_tokens(code, true);
+        let regexes: Vec<&str> = tokens
+            .iter()
+            .filter(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral)
+            .map(|(_, text)| *text)
+            .collect();
+        assert_eq!(regexes, vec!["/re/", "/b/", "/i/", "/e/"]);
+
+        let code = "foo()\nclass A {}\n/re/";
+        let tokens = collect_tokens(code, true);
+        assert!(
+            tokens
+                .iter()
+                .any(|(kind, text)| *kind == TokenKind::RegularExpressionLiteral && *text == "/re/")
+        );
+    }
+
+    #[test]
+    fn test_regex_after_class_expression_uses_division() {
+        let code = "const C = class {} / 2; const D = class { m() {} } / 3; const E =\nclass {} / 4;";
+        let tokens = collect_tokens(code, true);
+        assert!(
+            tokens
+                .iter()
+                .any(|(kind, text)| *kind == TokenKind::Slash && *text == "/")
+        );
+        assert!(
+            !tokens
+                .iter()
+                .any(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral)
+        );
     }
 
     #[test]
