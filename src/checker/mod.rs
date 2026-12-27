@@ -103,6 +103,10 @@ impl TypeChecker {
             NodeKind::NumericLiteral => TypeId::NUMBER,
             NodeKind::StringLiteral | NodeKind::TemplateLiteral => TypeId::STRING,
             NodeKind::BinaryExpr => TypeId::NUMBER,
+            NodeKind::AssignmentExpr => {
+                let right = hot.child_b;
+                self.check_node(right, arena)
+            }
             _ => TypeId::ANY,
         }
     }
@@ -128,6 +132,26 @@ mod tests {
 
         assert_eq!(res1, res2);
         assert_eq!(checker.assignability_cache.len(), 1);
+    }
+
+    #[test]
+    fn test_assignment_expression_has_right_type() {
+        use crate::ast::HotNode;
+        use crate::lexer::TokenKind;
+        use crate::span::Span;
+
+        let mut arena = AstArena::new();
+        let right = arena.alloc(
+            HotNode::new(NodeKind::NumericLiteral, NodeId::DUMMY, NodeId::DUMMY, NameId::EMPTY),
+            crate::ast::ColdNode::new(Span::new(4, 5)),
+        );
+        let assign = arena.alloc(
+            HotNode::new(NodeKind::AssignmentExpr, NodeId::DUMMY, right, NameId::EMPTY)
+                .with_op(TokenKind::PlusEquals),
+            crate::ast::ColdNode::new(Span::new(0, 5)),
+        );
+        let mut checker = TypeChecker::new();
+        assert_eq!(checker.check_node(assign, &arena), TypeId::NUMBER);
     }
 
     #[test]
