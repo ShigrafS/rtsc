@@ -230,25 +230,27 @@ impl<'a> Lexer<'a> {
                 });
             }
             TokenKind::Question => {
-                if let Some(header) = self.case_header {
-                    if self.at_header_depth(&header) {
-                        if let Some(header) = self.case_header.as_mut() {
-                            header.question_depth += 1;
-                        }
-                    }
+                if let Some(mut header) = self
+                    .case_header
+                    .filter(|header| self.at_header_depth(header))
+                {
+                    header.question_depth += 1;
+                    self.case_header = Some(header);
                 }
             }
             TokenKind::Colon => {
-                if let Some(header) = self.case_header {
-                    if self.at_header_depth(&header) {
-                        if header.question_depth > 0 {
-                            if let Some(header) = self.case_header.as_mut() {
-                                header.question_depth -= 1;
-                            }
-                        } else {
-                            self.case_header = None;
-                            self.case_colon = true;
-                        }
+                if let Some(header) = self
+                    .case_header
+                    .filter(|header| self.at_header_depth(header))
+                {
+                    if header.question_depth > 0 {
+                        self.case_header = Some(CaseHeader {
+                            question_depth: header.question_depth - 1,
+                            ..header
+                        });
+                    } else {
+                        self.case_header = None;
+                        self.case_colon = true;
                     }
                 }
             }
@@ -263,8 +265,10 @@ impl<'a> Lexer<'a> {
                 });
             }
             TokenKind::Async => {
-                self.async_declaration =
-                    Some(starts_declaration(self.prev_significant, self.after_line_break));
+                self.async_declaration = Some(starts_declaration(
+                    self.prev_significant,
+                    self.after_line_break,
+                ));
             }
             TokenKind::Function => {
                 let is_declaration = if self.prev_significant == Some(TokenKind::Async) {
@@ -624,12 +628,15 @@ impl<'a> Lexer<'a> {
         });
         if self.brace_depth < MAX_DELIMITER_NESTING {
             let starts_block = if is_class_body {
-                let is_declaration = self.class_header.is_some_and(|header| header.is_declaration);
+                let is_declaration = self
+                    .class_header
+                    .is_some_and(|header| header.is_declaration);
                 self.class_header = None;
                 is_declaration
             } else if is_function_body {
-                let is_declaration =
-                    self.function_header.is_some_and(|header| header.is_declaration);
+                let is_declaration = self
+                    .function_header
+                    .is_some_and(|header| header.is_declaration);
                 self.function_header = None;
                 is_declaration
             } else if self.case_colon {
@@ -1489,11 +1496,9 @@ mod tests {
             .find(|(kind, _)| *kind == TokenKind::Slash)
             .expect("division slash");
         assert_eq!(slash.1, "/");
-        assert!(
-            tokens
-                .iter()
-                .any(|(kind, text)| *kind == TokenKind::RegularExpressionLiteral && *text == "/re/")
-        );
+        assert!(tokens
+            .iter()
+            .any(|(kind, text)| *kind == TokenKind::RegularExpressionLiteral && *text == "/re/"));
     }
 
     #[test]
@@ -1550,16 +1555,15 @@ mod tests {
 
         let code = "foo()\nclass A {}\n/re/";
         let tokens = collect_tokens(code, true);
-        assert!(
-            tokens
-                .iter()
-                .any(|(kind, text)| *kind == TokenKind::RegularExpressionLiteral && *text == "/re/")
-        );
+        assert!(tokens
+            .iter()
+            .any(|(kind, text)| *kind == TokenKind::RegularExpressionLiteral && *text == "/re/"));
     }
 
     #[test]
     fn test_regex_after_switch_case_blocks() {
-        let code = "switch (x) { case 1: { a(); } /re/; case 2: foo(); { b(); } /b/; default: { } /d/; }";
+        let code =
+            "switch (x) { case 1: { a(); } /re/; case 2: foo(); { b(); } /b/; default: { } /d/; }";
         let tokens = collect_tokens(code, true);
         let regexes: Vec<&str> = tokens
             .iter()
@@ -1597,64 +1601,49 @@ mod tests {
     fn test_regex_after_function_and_arrow_expressions_uses_division() {
         let code = "const f = function() {} / 2; const g = () => {} / 2; const h = async function() {} / 2;";
         let tokens = collect_tokens(code, true);
-        assert!(
-            tokens
-                .iter()
-                .any(|(kind, text)| *kind == TokenKind::Slash && *text == "/")
-        );
-        assert!(
-            !tokens
-                .iter()
-                .any(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral)
-        );
+        assert!(tokens
+            .iter()
+            .any(|(kind, text)| *kind == TokenKind::Slash && *text == "/"));
+        assert!(!tokens
+            .iter()
+            .any(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral));
     }
 
     #[test]
     fn test_regex_after_class_expression_uses_division() {
-        let code = "const C = class {} / 2; const D = class { m() {} } / 3; const E =\nclass {} / 4;";
+        let code =
+            "const C = class {} / 2; const D = class { m() {} } / 3; const E =\nclass {} / 4;";
         let tokens = collect_tokens(code, true);
-        assert!(
-            tokens
-                .iter()
-                .any(|(kind, text)| *kind == TokenKind::Slash && *text == "/")
-        );
-        assert!(
-            !tokens
-                .iter()
-                .any(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral)
-        );
+        assert!(tokens
+            .iter()
+            .any(|(kind, text)| *kind == TokenKind::Slash && *text == "/"));
+        assert!(!tokens
+            .iter()
+            .any(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral));
     }
 
     #[test]
     fn test_regex_after_object_literal_uses_division() {
         let code = "const x = {} / 2; const y = {a: {b: 1}} / 3;";
         let tokens = collect_tokens(code, true);
-        assert!(
-            tokens
-                .iter()
-                .any(|(kind, text)| *kind == TokenKind::Slash && *text == "/")
-        );
-        assert!(
-            !tokens
-                .iter()
-                .any(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral)
-        );
+        assert!(tokens
+            .iter()
+            .any(|(kind, text)| *kind == TokenKind::Slash && *text == "/"));
+        assert!(!tokens
+            .iter()
+            .any(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral));
     }
 
     #[test]
     fn test_regex_after_non_control_parentheses_uses_division() {
         let code = "const q = (a) / b; const r = f(x) / 2;";
         let tokens = collect_tokens(code, true);
-        assert!(
-            tokens
-                .iter()
-                .any(|(kind, text)| *kind == TokenKind::Slash && *text == "/")
-        );
-        assert!(
-            !tokens
-                .iter()
-                .any(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral)
-        );
+        assert!(tokens
+            .iter()
+            .any(|(kind, text)| *kind == TokenKind::Slash && *text == "/"));
+        assert!(!tokens
+            .iter()
+            .any(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral));
     }
 
     #[test]
