@@ -99,6 +99,24 @@ single process (useful for phase comparisons, not for peak-memory trends).
 Timings are single-run measurements and vary with hardware, OS and noise. Use
 Criterion medians from the same machine when judging small deltas.
 
+### Scaling baseline (2026-12-27, Windows x86_64, release)
+
+`docs/scaling-baselines.jsonl` records full metrics for the 1K–100K statement
+series. Each workload can be profiled directly with
+`rtsc profile --fixture <name> --format json`. Summary (milliseconds):
+
+| Workload | Bytes | Tokens | AST nodes | Lex | Parse | Bind | Check | Emit | Total | Peak RSS bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1k_statements | 28225 | 7000 | 5001 | 0.35 | 1.41 | 0.15 | 0.05 | 0.12 | 2.10 | 13733888 |
+| 5k_statements | 152225 | 35000 | 25001 | 1.00 | 7.13 | 0.60 | 0.18 | 0.52 | 9.45 | 13778944 |
+| 10k_statements | 312225 | 70000 | 50001 | 2.56 | 13.49 | 1.16 | 0.33 | 0.94 | 18.51 | 13819904 |
+| 50k_statements | 1672225 | 350000 | 250001 | 11.15 | 99.75 | 6.91 | 1.75 | 5.67 | 125.25 | 40034304 |
+| 100k_statements | 3422225 | 700000 | 500001 | 40.08 | 184.89 | 13.45 | 3.44 | 11.17 | 253.06 | 73781248 |
+
+Across this series bytes grow about 121x while total time grows about 120x.
+The phase breakdown makes sudden per-phase superlinear growth visible before it
+shows up as an unexplained total slowdown.
+
 ## Regression thresholds
 
 A change is investigated when, on the same machine and build profile:
