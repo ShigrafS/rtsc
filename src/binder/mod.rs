@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 use crate::ast::{AstArena, NodeId, NodeKind};
+use crate::diagnostics::{codes, Diagnostic, DiagnosticKind, DiagnosticsBag};
 use crate::interner::NameId;
+use crate::span::Span;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SymbolId(pub u32);
@@ -54,6 +56,7 @@ impl Scope {
 pub struct Binder {
     pub symbols: Vec<Symbol>,
     pub scopes: Vec<Scope>,
+    diagnostics: DiagnosticsBag,
 }
 
 impl Binder {
@@ -61,10 +64,31 @@ impl Binder {
         let mut binder = Self {
             symbols: Vec::with_capacity(512),
             scopes: Vec::with_capacity(64),
+            diagnostics: DiagnosticsBag::new(),
         };
         // Initialize global scope (ScopeId(0))
         binder.scopes.push(Scope::new(None));
         binder
+    }
+
+    /// Structured bind/scope diagnostics collected during binding.
+    #[inline]
+    pub fn diagnostics(&self) -> &DiagnosticsBag {
+        &self.diagnostics
+    }
+
+    #[inline]
+    pub fn diagnostics_mut(&mut self) -> &mut DiagnosticsBag {
+        &mut self.diagnostics
+    }
+
+    pub fn take_diagnostics(&mut self) -> DiagnosticsBag {
+        std::mem::take(&mut self.diagnostics)
+    }
+
+    #[inline]
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics.has_errors()
     }
 
     pub fn bind_program(&mut self, root: NodeId, arena: &AstArena) {
@@ -74,17 +98,80 @@ impl Binder {
 
         let hot = arena.get_hot(root);
         if hot.kind != NodeKind::Program {
+            self.diagnostics.error(
+                codes::INVALID_DECLARATION_CONTEXT,
+                arena.get_cold(root).span,
+                DiagnosticKind::InvalidDeclarationContext("root node must be a program"),
+            );
             return;
         }
 
-        // Traverse declarations at root
+        // Traverse declarations at root and then check identifier references.
         let mut curr = hot.child_a;
         while curr != NodeId::DUMMY {
             let stmt_hot = arena.get_hot(curr);
-            if stmt_hot.kind == NodeKind::VariableDecl {
-                self.declare_symbol(stmt_hot.name, 1 /* Variable */, curr, ScopeId::GLOBAL);
+            match stmt_hot.kind {
+                NodeKind::VariableDecl => {
+                    if let Some(existing) = self.resolve_symbol(stmt_hot.name, ScopeId::GLOBAL) {
+                        let existing_decl = self.symbols[existing.0 as usize].declaration;
+                        let original_span = if existing_decl != NodeId::DUMMY {
+                            arena.get_cold(existing_decl).span
+                        } else {
+                            Span::new(0, 0)
+                        };
+                        let diag = Diagnostic::error(
+                            codes::DUPLICATE_DECLARATION,
+                            arena.get_cold(curr).span,
+                            DiagnosticKind::DuplicateDeclaration(stmt_hot.name),
+                        )
+                        .with_related(original_span, "first declaration is here");
+                        self.diagnostics.add(diag);
+                    }
+                    self.declare_symbol(stmt_hot.name, 1 /* Variable */, curr, ScopeId::GLOBAL);
+                    self.walk_references(stmt_hot.child_b, arena, ScopeId::GLOBAL);
+                }
+                NodeKind::ExprStmt => {
+                    self.walk_references(stmt_hot.child_a, arena, ScopeId::GLOBAL);
+                }
+                _ => {
+                    self.walk_references(curr, arena, ScopeId::GLOBAL);
+                }
             }
             curr = arena.get_cold(curr).next_stmt;
+        }
+    }
+
+    fn walk_references(&mut self, node: NodeId, arena: &AstArena, scope_id: ScopeId) {
+        if node == NodeId::DUMMY {
+            return;
+        }
+        let hot = arena.get_hot(node);
+        match hot.kind {
+            NodeKind::Identifier => {
+                if hot.name != NameId::EMPTY
+                    && self.resolve_symbol(hot.name, scope_id).is_none()
+                {
+                    self.diagnostics.error(
+                        codes::UNRESOLVED_IDENTIFIER,
+                        arena.get_cold(node).span,
+                        DiagnosticKind::UnresolvedIdentifier(hot.name),
+                    );
+                }
+            }
+            NodeKind::VariableDecl => {
+                self.walk_references(hot.child_b, arena, scope_id);
+            }
+            NodeKind::BinaryExpr
+            | NodeKind::AssignmentExpr
+            | NodeKind::CallExpr
+            | NodeKind::TemplateLiteral
+            | NodeKind::ExprStmt
+            | NodeKind::BlockStmt
+            | NodeKind::ReturnStmt => {
+                self.walk_references(hot.child_a, arena, scope_id);
+                self.walk_references(hot.child_b, arena, scope_id);
+            }
+            _ => {}
         }
     }
 
@@ -94,6 +181,13 @@ impl Binder {
 
         if let Some(scope) = self.scopes.get_mut(scope_id.0 as usize) {
             scope.bindings.insert(name, sym_id);
+        } else {
+            let span = Span::new(0, 0);
+            self.diagnostics.error(
+                codes::INVALID_SCOPE_REFERENCE,
+                span,
+                DiagnosticKind::InvalidScopeReference,
+            );
         }
 
         sym_id
@@ -157,5 +251,51 @@ mod tests {
 
         assert_eq!(resolved, Some(sym_id));
         assert_eq!(binder.symbols[sym_id.0 as usize].name, name);
+    }
+
+    fn bind_diagnostics(code: &str) -> DiagnosticsBag {
+        use crate::interner::StringInterner;
+        use crate::lexer::{Lexer, TokenKind};
+        use crate::parser::Parser;
+
+        let mut lexer = Lexer::new(code);
+        lexer.skip_trivia = true;
+        let mut tokens = Vec::new();
+        loop {
+            let tok = lexer.next_token();
+            if tok.kind == TokenKind::Eof {
+                break;
+            }
+            tokens.push(tok);
+        }
+        let mut interner = StringInterner::new();
+        let mut arena = AstArena::new();
+        let mut parser = Parser::new(&tokens, code);
+        let root = parser.parse_program(&mut interner, &mut arena);
+        let mut binder = Binder::new();
+        binder.bind_program(root, &arena);
+        binder.take_diagnostics()
+    }
+
+    #[test]
+    fn test_binder_emits_duplicate_and_unresolved_diagnostics() {
+        let bag = bind_diagnostics("const a = 1; const a = 2;");
+        assert!(bag.iter().any(|d| d.code == codes::DUPLICATE_DECLARATION));
+
+        let bag = bind_diagnostics("const a = missing;");
+        assert!(bag.iter().any(|d| d.code == codes::UNRESOLVED_IDENTIFIER));
+
+        let mut binder = Binder::new();
+        binder.declare_symbol(NameId(1), 1, NodeId(0), ScopeId(99));
+        assert!(binder
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == codes::INVALID_SCOPE_REFERENCE));
+    }
+
+    #[test]
+    fn test_binder_valid_source_has_no_diagnostics() {
+        let bag = bind_diagnostics("const a = 1; const b = a + 2;");
+        assert!(bag.is_empty(), "unexpected diagnostics: {:?}", bag.as_slice());
     }
 }
