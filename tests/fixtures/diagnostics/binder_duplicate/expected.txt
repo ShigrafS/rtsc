@@ -1,0 +1,6 @@
+error[TS3001]: duplicate declaration of 'dup'
+  --> binder_duplicate.ts:2:1
+  |
+2 | const dup = 2;
+  | ^^^^^^^^^^^^^
+  = related: first declaration is here (binder_duplicate.ts:1:1)

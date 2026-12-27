@@ -1,0 +1,5 @@
+error[TS4002]: invalid operands for operator '-'
+  --> checker_operator_operands.ts:1:13
+  |
+1 | const bad = "text" - 1;
+  |             ^^^^^^^^^^

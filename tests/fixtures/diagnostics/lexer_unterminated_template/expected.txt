@@ -1,0 +1,11 @@
+error[TS1003]: unterminated template literal
+  --> lexer_unterminated_template.ts:1:11
+  |
+1 | const t = `line1
+  |           ^^^^^^
+  |
+2 | line2
+  | ^^^^^
+  |
+3 | line3
+  | ^^^^^

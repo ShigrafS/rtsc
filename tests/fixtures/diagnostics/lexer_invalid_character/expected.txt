@@ -1,0 +1,10 @@
+error[TS1001]: invalid character
+  --> lexer_invalid_character.ts:1:11
+  |
+1 | const c = #;
+  |           ^
+error[TS2005]: invalid expression: unknown character
+  --> lexer_invalid_character.ts:1:11
+  |
+1 | const c = #;
+  |           ^

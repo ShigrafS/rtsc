@@ -1,0 +1,8 @@
+error[TS1004]: unterminated multi-line comment
+  --> lexer_unterminated_comment.ts:1:1
+  |
+1 | /* never closed
+  | ^^^^^^^^^^^^^^^
+  |
+2 | const x = 1;
+  | ^^^^^^^^^^^^

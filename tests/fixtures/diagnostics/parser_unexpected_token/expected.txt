@@ -1,0 +1,5 @@
+error[TS2001]: expected 'identifier', found ''=''
+  --> parser_unexpected_token.ts:1:7
+  |
+1 | const = 1;
+  |       ^

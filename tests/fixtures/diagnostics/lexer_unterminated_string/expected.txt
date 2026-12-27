@@ -1,0 +1,5 @@
+error[TS1002]: unterminated string literal
+  --> lexer_unterminated_string.ts:1:11
+  |
+1 | const s = "unterminated
+  |           ^^^^^^^^^^^^^

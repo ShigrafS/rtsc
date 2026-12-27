@@ -1,0 +1,5 @@
+error[TS2003]: missing closing '>'
+  --> parser_missing_delimiter.ts:1:23
+  |
+1 | const x: Array<number = 1;
+  |                       ^

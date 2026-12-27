@@ -1,0 +1,15 @@
+error[TS1001]: invalid character
+  --> multiple_same_line.ts:1:11
+  |
+1 | const a = #; const b = 0x;
+  |           ^
+error[TS2005]: invalid expression: unknown character
+  --> multiple_same_line.ts:1:11
+  |
+1 | const a = #; const b = 0x;
+  |           ^
+error[TS1006]: invalid numeric literal
+  --> multiple_same_line.ts:1:24
+  |
+1 | const a = #; const b = 0x;
+  |                        ^^

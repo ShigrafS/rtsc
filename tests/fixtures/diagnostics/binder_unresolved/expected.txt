@@ -1,0 +1,5 @@
+error[TS3002]: cannot resolve identifier 'missing'
+  --> binder_unresolved.ts:1:13
+  |
+1 | const out = missing;
+  |             ^^^^^^^

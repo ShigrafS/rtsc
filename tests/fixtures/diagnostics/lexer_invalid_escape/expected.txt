@@ -1,0 +1,5 @@
+error[TS1005]: invalid escape sequence
+  --> lexer_invalid_escape.ts:1:16
+  |
+1 | const s = "bad \q escape";
+  |                ^^
