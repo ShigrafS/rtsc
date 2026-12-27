@@ -196,7 +196,35 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expression(&mut self, interner: &mut StringInterner, arena: &mut AstArena) -> NodeId {
-        self.parse_binary_expression(interner, arena, 0)
+        self.parse_assignment_expression(interner, arena)
+    }
+
+    // Assignment expressions are right-associative and have the lowest
+    // precedence.
+    fn parse_assignment_expression(
+        &mut self,
+        interner: &mut StringInterner,
+        arena: &mut AstArena,
+    ) -> NodeId {
+        let left = self.parse_binary_expression(interner, arena, 0);
+        if !is_assignment_operator(self.peek()) {
+            return left;
+        }
+
+        let op_tok = self.bump();
+        let right = self.parse_assignment_expression(interner, arena);
+        let start = arena.get_cold(left).span.start;
+        let end = arena.get_cold(right).span.end;
+        arena.alloc(
+            HotNode::new(
+                NodeKind::AssignmentExpr,
+                left,
+                right,
+                crate::interner::NameId::EMPTY,
+            )
+            .with_op(op_tok.kind),
+            ColdNode::new(Span::new(start, end)),
+        )
     }
 
     // Precedence climbing for additive and shift binary operators.
@@ -323,6 +351,26 @@ fn binary_precedence(kind: TokenKind) -> u8 {
     }
 }
 
+fn is_assignment_operator(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Equals
+            | TokenKind::PlusEquals
+            | TokenKind::MinusEquals
+            | TokenKind::AsteriskEquals
+            | TokenKind::AsteriskAsteriskEquals
+            | TokenKind::SlashEquals
+            | TokenKind::PercentEquals
+            | TokenKind::LessThanLessThanEquals
+            | TokenKind::GreaterThanGreaterThanEquals
+            | TokenKind::GreaterThanGreaterThanGreaterThanEquals
+            | TokenKind::AmpersandEquals
+            | TokenKind::BarEquals
+            | TokenKind::CaretEquals
+            | TokenKind::QuestionQuestionEquals
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,6 +423,15 @@ mod tests {
         let decl = arena.get_hot(program.child_a);
         let init = decl.child_b;
         (arena, interner, init)
+    }
+
+    fn parse_program_nodes(code: &str) -> (AstArena, StringInterner, NodeId) {
+        let tokens = lex_tokens(code);
+        let mut interner = StringInterner::new();
+        let mut arena = AstArena::new();
+        let mut parser = Parser::new(&tokens, code);
+        let root = parser.parse_program(&mut interner, &mut arena);
+        (arena, interner, root)
     }
 
     #[test]
@@ -482,6 +539,60 @@ mod tests {
         let mut parser = Parser::new(&tokens, code);
         parser.parse_program(&mut interner, &mut arena);
         assert_eq!(parser.pos as usize, tokens.len());
+    }
+
+    #[test]
+    fn test_parse_assignment_expressions() {
+        for (code, op, left_text, right_text) in [
+            ("x += 1;", TokenKind::PlusEquals, "x", "1"),
+            ("x -= 1;", TokenKind::MinusEquals, "x", "1"),
+            ("x *= 2;", TokenKind::AsteriskEquals, "x", "2"),
+            ("x /= 2;", TokenKind::SlashEquals, "x", "2"),
+            ("x <<= 2;", TokenKind::LessThanLessThanEquals, "x", "2"),
+            (
+                "x >>= 2;",
+                TokenKind::GreaterThanGreaterThanEquals,
+                "x",
+                "2",
+            ),
+            (
+                "x >>>= 2;",
+                TokenKind::GreaterThanGreaterThanGreaterThanEquals,
+                "x",
+                "2",
+            ),
+            ("x ??= 2;", TokenKind::QuestionQuestionEquals, "x", "2"),
+            ("x = 2;", TokenKind::Equals, "x", "2"),
+        ] {
+            let (arena, interner, root) = parse_program_nodes(code);
+            let stmt = arena.get_hot(root).child_a;
+            let expr = arena.get_hot(stmt).child_a;
+            let node = arena.get_hot(expr);
+            assert_eq!(node.kind, NodeKind::AssignmentExpr, "{code}");
+            assert_eq!(node.op, op, "{code}");
+            assert_eq!(
+                interner.resolve(arena.get_hot(node.child_a).name),
+                Some(left_text),
+                "{code}"
+            );
+            assert_eq!(
+                interner.resolve(arena.get_hot(node.child_b).name),
+                Some(right_text),
+                "{code}"
+            );
+        }
+
+        let (arena, interner, root) = parse_program_nodes("a = b = 1;");
+        let stmt = arena.get_hot(root).child_a;
+        let expr = arena.get_hot(stmt).child_a;
+        let outer = arena.get_hot(expr);
+        assert_eq!(outer.kind, NodeKind::AssignmentExpr);
+        assert_eq!(outer.op, TokenKind::Equals);
+        let inner = arena.get_hot(outer.child_b);
+        assert_eq!(inner.kind, NodeKind::AssignmentExpr);
+        assert_eq!(inner.op, TokenKind::Equals);
+        assert_eq!(interner.resolve(arena.get_hot(outer.child_a).name), Some("a"));
+        assert_eq!(interner.resolve(arena.get_hot(inner.child_a).name), Some("b"));
     }
 
     #[test]
