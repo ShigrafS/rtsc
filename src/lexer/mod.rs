@@ -36,6 +36,14 @@ struct ClassHeader {
     brace_depth: usize,
 }
 
+#[derive(Clone, Copy)]
+struct CaseHeader {
+    paren_depth: usize,
+    bracket_depth: usize,
+    brace_depth: usize,
+    question_depth: u32,
+}
+
 pub struct Lexer<'a> {
     src: &'a [u8],
     pos: usize,
@@ -53,6 +61,8 @@ pub struct Lexer<'a> {
     bracket_depth: usize,
     after_line_break: bool,
     class_header: Option<ClassHeader>,
+    case_header: Option<CaseHeader>,
+    case_colon: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -74,6 +84,8 @@ impl<'a> Lexer<'a> {
             bracket_depth: 0,
             after_line_break: false,
             class_header: None,
+            case_header: None,
+            case_colon: false,
         }
     }
 
@@ -189,6 +201,45 @@ impl<'a> Lexer<'a> {
             TokenKind::CloseBracket => {
                 self.bracket_depth = self.bracket_depth.saturating_sub(1);
             }
+            TokenKind::Case => {
+                self.case_header = Some(CaseHeader {
+                    paren_depth: self.paren_depth,
+                    bracket_depth: self.bracket_depth,
+                    brace_depth: self.brace_depth,
+                    question_depth: 0,
+                });
+            }
+            TokenKind::Default => {
+                self.case_header = Some(CaseHeader {
+                    paren_depth: self.paren_depth,
+                    bracket_depth: self.bracket_depth,
+                    brace_depth: self.brace_depth,
+                    question_depth: 0,
+                });
+            }
+            TokenKind::Question => {
+                if let Some(header) = self.case_header {
+                    if self.at_header_depth(&header) {
+                        if let Some(header) = self.case_header.as_mut() {
+                            header.question_depth += 1;
+                        }
+                    }
+                }
+            }
+            TokenKind::Colon => {
+                if let Some(header) = self.case_header {
+                    if self.at_header_depth(&header) {
+                        if header.question_depth > 0 {
+                            if let Some(header) = self.case_header.as_mut() {
+                                header.question_depth -= 1;
+                            }
+                        } else {
+                            self.case_header = None;
+                            self.case_colon = true;
+                        }
+                    }
+                }
+            }
             TokenKind::Class => {
                 let is_declaration =
                     class_starts_declaration(self.prev_significant, self.after_line_break);
@@ -209,6 +260,16 @@ impl<'a> Lexer<'a> {
             }
             _ => {}
         }
+        if kind != TokenKind::Colon {
+            self.case_colon = false;
+        }
+    }
+
+    #[inline]
+    fn at_header_depth(&self, header: &CaseHeader) -> bool {
+        self.paren_depth == header.paren_depth
+            && self.bracket_depth == header.bracket_depth
+            && self.brace_depth == header.brace_depth
     }
 
     #[inline(always)]
@@ -532,6 +593,8 @@ impl<'a> Lexer<'a> {
                 let is_declaration = self.class_header.is_some_and(|header| header.is_declaration);
                 self.class_header = None;
                 is_declaration
+            } else if self.case_colon {
+                true
             } else {
                 brace_starts_block(self.prev_significant)
             };
@@ -1453,6 +1516,30 @@ mod tests {
                 .iter()
                 .any(|(kind, text)| *kind == TokenKind::RegularExpressionLiteral && *text == "/re/")
         );
+    }
+
+    #[test]
+    fn test_regex_after_switch_case_blocks() {
+        let code = "switch (x) { case 1: { a(); } /re/; case 2: foo(); { b(); } /b/; default: { } /d/; }";
+        let tokens = collect_tokens(code, true);
+        let regexes: Vec<&str> = tokens
+            .iter()
+            .filter(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral)
+            .map(|(_, text)| *text)
+            .collect();
+        assert_eq!(regexes, vec!["/re/", "/b/", "/d/"]);
+    }
+
+    #[test]
+    fn test_regex_after_case_block_with_ternary() {
+        let code = "switch (x) { case a ? b : c: { } /re/; case { k: 1 }.k: { } /b/; }";
+        let tokens = collect_tokens(code, true);
+        let regexes: Vec<&str> = tokens
+            .iter()
+            .filter(|(kind, _)| *kind == TokenKind::RegularExpressionLiteral)
+            .map(|(_, text)| *text)
+            .collect();
+        assert_eq!(regexes, vec!["/re/", "/b/"]);
     }
 
     #[test]
