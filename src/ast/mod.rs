@@ -50,6 +50,54 @@ impl AstArena {
     pub fn is_empty(&self) -> bool {
         self.hot_nodes.is_empty()
     }
+
+    /// Validates arena integrity: matching hot/cold lengths, valid child and
+    /// statement references, and spans within source bounds.
+    pub fn validate(&self, root: NodeId, source_len: usize) -> Result<(), String> {
+        if self.hot_nodes.len() != self.cold_nodes.len() {
+            return Err(format!(
+                "arena hot/cold length mismatch: {} vs {}",
+                self.hot_nodes.len(),
+                self.cold_nodes.len()
+            ));
+        }
+        let len = self.hot_nodes.len();
+        if root == NodeId::DUMMY {
+            return Err("root node is DUMMY".to_string());
+        }
+        if root.0 as usize >= len {
+            return Err(format!("root node {} is out of bounds (len={})", root.0, len));
+        }
+        let check_ref = |id: NodeId, what: &str, idx: usize| -> Result<(), String> {
+            if id != NodeId::DUMMY && id.0 as usize >= len {
+                return Err(format!(
+                    "node #{} has invalid {} reference {}",
+                    idx, what, id.0
+                ));
+            }
+            Ok(())
+        };
+        for idx in 0..len {
+            let hot = &self.hot_nodes[idx];
+            let cold = &self.cold_nodes[idx];
+            check_ref(hot.child_a, "child_a", idx)?;
+            check_ref(hot.child_b, "child_b", idx)?;
+            check_ref(cold.next_stmt, "next_stmt", idx)?;
+            if cold.span.start > cold.span.end {
+                return Err(format!(
+                    "node #{} has inverted span {}..{}",
+                    idx, cold.span.start, cold.span.end
+                ));
+            }
+            if cold.span.end as usize > source_len {
+                return Err(format!(
+                    "node #{} span end {} exceeds source length {}",
+                    idx, cold.span.end, source_len
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

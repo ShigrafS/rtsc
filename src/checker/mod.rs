@@ -127,6 +127,55 @@ impl TypeChecker {
         self.types.get(id.0 as usize)
     }
 
+    /// Validates that a TypeId refers to a registered type.
+    pub fn validate_type(&self, id: TypeId) -> Result<(), String> {
+        if self.get_type(id).is_some() {
+            Ok(())
+        } else {
+            Err(format!("invalid TypeId({})", id.0))
+        }
+    }
+
+    /// Validates internal type table and assignment-cache references.
+    pub fn validate(&self) -> Result<(), String> {
+        for (idx, kind) in self.types.iter().enumerate() {
+            match kind {
+                TypeKind::Union(members) => {
+                    for member in members {
+                        if member.0 as usize >= self.types.len() {
+                            return Err(format!(
+                                "type #{} union references invalid TypeId({})",
+                                idx, member.0
+                            ));
+                        }
+                    }
+                }
+                TypeKind::Object(fields) => {
+                    for (_, ty) in fields {
+                        if ty.0 as usize >= self.types.len() {
+                            return Err(format!(
+                                "type #{} object references invalid TypeId({})",
+                                idx, ty.0
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for key in self.assignability_cache.keys() {
+            if key.source.0 as usize >= self.types.len()
+                || key.target.0 as usize >= self.types.len()
+            {
+                return Err(format!(
+                    "assignability cache references invalid TypeId({}) or TypeId({})",
+                    key.source.0, key.target.0
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn is_assignable(&mut self, source: TypeId, target: TypeId) -> bool {
         // Fast path 1: Identity equality
         if source == target || target == TypeId::ANY || source == TypeId::ANY {

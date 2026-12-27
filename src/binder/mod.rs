@@ -202,6 +202,51 @@ impl Binder {
             scope_id = scope.parent?;
         }
     }
+
+    /// Validates scope graph and symbol ownership invariants.
+    pub fn validate(&self, arena: &AstArena) -> Result<(), String> {
+        for (idx, scope) in self.scopes.iter().enumerate() {
+            let mut seen = vec![false; self.scopes.len()];
+            let mut cursor = Some(ScopeId(idx as u32));
+            while let Some(scope_id) = cursor {
+                let sidx = scope_id.0 as usize;
+                if sidx >= self.scopes.len() {
+                    return Err(format!(
+                        "scope #{} references invalid parent scope {}",
+                        idx, scope_id.0
+                    ));
+                }
+                if seen[sidx] {
+                    return Err(format!("scope graph contains a cycle at scope #{}", sidx));
+                }
+                seen[sidx] = true;
+                cursor = self.scopes[sidx].parent;
+            }
+            for (name, &sym_id) in &scope.bindings {
+                let sym = self.symbols.get(sym_id.0 as usize).ok_or_else(|| {
+                    format!(
+                        "scope #{} binding '{}' references invalid symbol {}",
+                        idx, name.0, sym_id.0
+                    )
+                })?;
+                if sym.name != *name {
+                    return Err(format!(
+                        "scope #{} binding name {} does not match symbol {} name {}",
+                        idx, name.0, sym_id.0, sym.name.0
+                    ));
+                }
+            }
+        }
+        for (idx, sym) in self.symbols.iter().enumerate() {
+            if sym.declaration != NodeId::DUMMY && sym.declaration.0 as usize >= arena.len() {
+                return Err(format!(
+                    "symbol #{} references invalid declaration node {}",
+                    idx, sym.declaration.0
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
