@@ -75,6 +75,7 @@ pub enum NodeKind {
     RegularExpressionLiteral,
     TemplateLiteral,
     BinaryExpr,
+    AssignmentExpr,
     CallExpr,
     BlockStmt,
     FunctionDecl,
