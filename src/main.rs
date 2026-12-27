@@ -124,24 +124,29 @@ fn main() {
 
             let elapsed = start.elapsed();
             if format == "json" {
+                let mut json = diagnostics.render_json(&source, file_path, Some(&interner));
+                if command == "build" && json.ends_with('}') {
+                    json.pop();
+                    json.push_str(&format!(",\"emitted\":{}", json_escape(&emitted)));
+                    json.push('}');
+                }
+                println!("{}", json);
+            } else {
+                if !diagnostics.is_empty() {
+                    eprint!(
+                        "{}",
+                        diagnostics.format_all(&source, file_path, Some(&interner))
+                    );
+                }
                 println!(
-                    "{}",
-                    diagnostics.render_json(&source, file_path, Some(&interner))
+                    "⚡ [rtsc] Compiled {} tokens ({} bytes) in {:?}",
+                    tokens.len(),
+                    source.len(),
+                    elapsed
                 );
-            } else if !diagnostics.is_empty() {
-                eprint!(
-                    "{}",
-                    diagnostics.format_all(&source, file_path, Some(&interner))
-                );
-            }
-            println!(
-                "⚡ [rtsc] Compiled {} tokens ({} bytes) in {:?}",
-                tokens.len(),
-                source.len(),
-                elapsed
-            );
-            if command == "build" {
-                println!("--- Emitted Output ---\n{}", emitted);
+                if command == "build" {
+                    println!("--- Emitted Output ---\n{}", emitted);
+                }
             }
             if diagnostics.has_errors() {
                 std::process::exit(1);
@@ -209,6 +214,8 @@ fn main() {
                 }
                 Err(failure) => {
                     let minimized = fuzzer.minimize_failure(&failure);
+                    let mut saved_failure = failure.clone();
+                    saved_failure.input = minimized.clone();
                     if format == "json" {
                         println!(
                             "{{\"passed\":false,\"seed\":{},\"target\":\"{}\",\"message\":{},\"minimized\":{}}}",
@@ -223,7 +230,7 @@ fn main() {
                         eprintln!("   Minimized input:\n{}", minimized);
                     }
                     if args.iter().any(|a| a == "--save-failure") {
-                        match fuzzer.save_reproducer(&failure, &rtsc::fuzz::default_regressions_dir()) {
+                        match fuzzer.save_reproducer(&saved_failure, &rtsc::fuzz::default_regressions_dir()) {
                             Ok(path) => eprintln!("   Saved reproducer to {}", path.display()),
                             Err(err) => eprintln!("   Could not save reproducer: {}", err),
                         }
