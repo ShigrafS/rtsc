@@ -237,6 +237,7 @@ fn main() {
             let (source, label) = if let Some(name) = fixture_name {
                 match rtsc::fixtures::representative_workloads()
                     .into_iter()
+                    .chain(rtsc::fixtures::scaling_workloads())
                     .find(|fixture| fixture.name == name)
                 {
                     Some(fixture) => (fixture.source, Some(fixture.name)),
