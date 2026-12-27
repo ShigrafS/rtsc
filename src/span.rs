@@ -113,12 +113,12 @@ impl LineStarts {
     }
 
     /// 1-based column measured in Unicode scalar values from the line start.
+    /// Byte offsets inside a multi-byte character are rounded down safely.
     pub fn char_column(&self, source: &str, pos: u32) -> u32 {
         let clamped = (pos.min(self.source_len)) as usize;
         let line_idx = self.line_index(pos as u32);
-        let line_start = self.line_start(line_idx) as usize;
-        let line_start = line_start.min(source.len());
-        let end = clamped.min(source.len());
+        let line_start = (self.line_start(line_idx) as usize).min(source.len());
+        let end = floor_char_boundary(source, clamped.min(source.len()));
         if end <= line_start {
             return 1;
         }
@@ -126,12 +126,13 @@ impl LineStarts {
     }
 
     /// 1-based visual display column. Tabs expand to tab stops and wide Unicode
-    /// characters count as two columns.
+    /// characters count as two columns. Non-boundary byte offsets are rounded
+    /// down safely.
     pub fn display_column(&self, source: &str, pos: u32, tab_width: usize) -> u32 {
         let clamped = (pos.min(self.source_len)) as usize;
         let line_idx = self.line_index(pos as u32);
         let line_start = (self.line_start(line_idx) as usize).min(source.len());
-        let end = clamped.min(source.len());
+        let end = floor_char_boundary(source, clamped.min(source.len()));
         if end <= line_start {
             return 1;
         }
@@ -142,6 +143,16 @@ impl LineStarts {
         }
         width as u32 + 1
     }
+}
+
+/// Largest char boundary at or before `index`.
+pub fn floor_char_boundary(source: &str, mut index: usize) -> usize {
+    let max = source.len();
+    index = index.min(max);
+    while index > 0 && !source.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
 }
 
 /// Display width of a single character at a given current column.
@@ -228,6 +239,17 @@ mod tests {
         assert_eq!(table.location(mu), (1, 8));
         assert_eq!(table.char_column(src, mu), 8);
         assert_eq!(table.display_column(src, mu, 4), 11);
+    }
+
+    #[test]
+    fn test_mid_character_offsets_do_not_panic() {
+        let src = "const é = 1;";
+        let table = LineStarts::new(src);
+        // Byte offset in the middle of the two-byte 'é' character.
+        let mid = src.find('é').unwrap() as u32 + 1;
+        let _ = table.char_column(src, mid);
+        let _ = table.display_column(src, mid, 4);
+        let _ = table.location(mid);
     }
 
     #[test]

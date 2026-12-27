@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 
 use crate::checker::TypeId;
 use crate::interner::{NameId, StringInterner};
-use crate::span::{char_display_width, LineStarts, Span};
+use crate::span::{char_display_width, floor_char_boundary, LineStarts, Span};
 
 /// Stable diagnostic code conventions.
 ///
@@ -799,7 +799,7 @@ fn underline_columns(
 }
 
 fn display_col_for_byte(line: &str, byte_idx: usize, tab_width: usize) -> usize {
-    let clamped = byte_idx.min(line.len());
+    let clamped = floor_char_boundary(line, byte_idx.min(line.len()));
     let mut col = 0usize;
     for ch in line[..clamped].chars() {
         col += char_display_width(ch, col, tab_width);
@@ -1024,6 +1024,29 @@ mod tests {
         );
         let formatted = DiagnosticFormatter::format(&invalid, "abc", "bad.ts", None);
         assert!(formatted.contains("bad.ts:1:4"));
+    }
+
+    #[test]
+    fn test_render_mid_character_span_does_not_panic() {
+        let src = "const é = 1;";
+        let mid = src.find('é').unwrap() as u32 + 1;
+        let diag = Diagnostic::error(
+            codes::INVALID_CHARACTER,
+            Span::new(mid, mid + 1),
+            DiagnosticKind::InvalidCharacter,
+        );
+        let formatted = DiagnosticFormatter::format(&diag, src, "unicode.ts", None);
+        assert!(formatted.contains("error[TS1001]"));
+        let json = Diagnostic::error(
+            codes::INVALID_CHARACTER,
+            Span::new(mid, mid + 1),
+            DiagnosticKind::InvalidCharacter,
+        );
+        let mut bag = DiagnosticsBag::new();
+        bag.add(json);
+        let rendered_json = bag.render_json(src, "unicode.ts", None);
+        assert!(rendered_json.contains("diagnostic_count"));
+        assert!(rendered_json.contains("TS") == false);
     }
 
     #[test]
