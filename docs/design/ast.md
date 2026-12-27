@@ -20,7 +20,7 @@ This causes heavy allocation pressure, heap fragmentation, and CPU cache misses.
 ## 3. Hot vs Cold Separation
 AST nodes are split into two parallel vectors in `AstArena`:
 - **`HotNode`**: Inspected constantly during binding and type checking (`kind`, `child_a`, `child_b`, `name: NameId`, `flags`).
-- **`ColdNode`**: Accessed only during diagnostic formatting or source emission (`span: Span`).
+- **`ColdNode`**: Accessed during diagnostic formatting, source emission, and statement-list links (`span: Span`, `next_stmt: NodeId`).
 
 ```rust
 pub struct AstArena {

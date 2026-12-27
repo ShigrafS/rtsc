@@ -47,16 +47,20 @@ impl HotNode {
     }
 }
 
-// Cold AST node containing source span and trivia references.
-// Accessed only when rendering diagnostics, formatters, or maps.
+// Cold AST node containing source span and the next statement link.
+// Accessed when rendering diagnostics or walking statement lists.
 #[derive(Debug, Clone)]
 pub struct ColdNode {
     pub span: Span,
+    pub next_stmt: NodeId,
 }
 
 impl ColdNode {
     pub fn new(span: Span) -> Self {
-        Self { span }
+        Self {
+            span,
+            next_stmt: NodeId::DUMMY,
+        }
     }
 }
 

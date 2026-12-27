@@ -27,7 +27,7 @@ impl Emitter {
             while curr != NodeId::DUMMY {
                 self.emit_node(curr, arena, interner);
                 self.output.push('\n');
-                curr = arena.get_hot(curr).child_b;
+                curr = arena.get_cold(curr).next_stmt;
             }
         }
         self.output.clone()
@@ -158,5 +158,11 @@ mod tests {
     fn test_emitter_binary_operators() {
         assert!(emit_single("const x = a << b + c;").contains("const x = a << b + c;"));
         assert!(emit_single("const x = a - b >>> c;").contains("const x = a - b >>> c;"));
+    }
+
+    #[test]
+    fn test_emitter_emits_all_program_statements() {
+        let emitted = emit_single("const a = 1; const b = a + 2; a + b;");
+        assert_eq!(emitted, "const a = 1;\nconst b = a + 2;\na + b;\n");
     }
 }

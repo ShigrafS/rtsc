@@ -34,6 +34,10 @@ impl AstArena {
         &self.cold_nodes[id.0 as usize]
     }
 
+    pub fn link_next_stmt(&mut self, prev: NodeId, next: NodeId) {
+        self.cold_nodes[prev.0 as usize].next_stmt = next;
+    }
+
     pub fn len(&self) -> usize {
         self.hot_nodes.len()
     }

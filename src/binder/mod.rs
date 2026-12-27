@@ -84,7 +84,7 @@ impl Binder {
             if stmt_hot.kind == NodeKind::VariableDecl {
                 self.declare_symbol(stmt_hot.name, 1 /* Variable */, curr, ScopeId::GLOBAL);
             }
-            curr = stmt_hot.child_b;
+            curr = arena.get_cold(curr).next_stmt;
         }
     }
 
@@ -113,6 +113,38 @@ impl Binder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_bind_program_declares_all_statements() {
+        use crate::interner::StringInterner;
+        use crate::lexer::{Lexer, TokenKind};
+        use crate::parser::Parser;
+
+        let code = "const a = 1; const b = 2; let c = 3;";
+        let mut lexer = Lexer::new(code);
+        lexer.skip_trivia = true;
+        let mut tokens = Vec::new();
+        loop {
+            let tok = lexer.next_token();
+            if tok.kind == TokenKind::Eof {
+                break;
+            }
+            tokens.push(tok);
+        }
+
+        let mut interner = StringInterner::new();
+        let mut arena = AstArena::new();
+        let mut parser = Parser::new(&tokens, code);
+        let root = parser.parse_program(&mut interner, &mut arena);
+
+        let mut binder = Binder::new();
+        binder.bind_program(root, &arena);
+        assert_eq!(binder.symbols.len(), 3);
+        for name in ["a", "b", "c"] {
+            let id = interner.intern(name);
+            assert!(binder.resolve_symbol(id, ScopeId::GLOBAL).is_some());
+        }
+    }
 
     #[test]
     fn test_binder_declare_and_resolve() {

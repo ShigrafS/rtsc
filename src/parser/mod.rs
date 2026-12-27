@@ -58,6 +58,8 @@ impl<'a> Parser<'a> {
             let stmt_id = self.parse_statement(interner, arena);
             if first_stmt == NodeId::DUMMY {
                 first_stmt = stmt_id;
+            } else {
+                arena.link_next_stmt(last_stmt, stmt_id);
             }
             last_stmt = stmt_id;
         }
@@ -373,6 +375,26 @@ mod tests {
         let decl = arena.get_hot(program.child_a);
         let init = decl.child_b;
         (arena, interner, init)
+    }
+
+    #[test]
+    fn test_parse_program_links_statements() {
+        let code = "const a = 1; const b = 2; a + b;";
+        let tokens = lex_tokens(code);
+        let mut interner = StringInterner::new();
+        let mut arena = AstArena::new();
+        let mut parser = Parser::new(&tokens, code);
+        let root = parser.parse_program(&mut interner, &mut arena);
+
+        let program = arena.get_hot(root);
+        let first = program.child_a;
+        assert_eq!(arena.get_hot(first).kind, NodeKind::VariableDecl);
+        let second = arena.get_cold(first).next_stmt;
+        assert_eq!(arena.get_hot(second).kind, NodeKind::VariableDecl);
+        let third = arena.get_cold(second).next_stmt;
+        assert_eq!(arena.get_hot(third).kind, NodeKind::ExprStmt);
+        assert_eq!(arena.get_cold(third).next_stmt, NodeId::DUMMY);
+        assert_eq!(program.child_b, third);
     }
 
     #[test]
