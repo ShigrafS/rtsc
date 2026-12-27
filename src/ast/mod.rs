@@ -42,6 +42,11 @@ impl AstArena {
         self.hot_nodes.len()
     }
 
+    /// Allocated capacity of the hot/cold node arrays.
+    pub fn capacity(&self) -> usize {
+        self.hot_nodes.capacity()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.hot_nodes.is_empty()
     }

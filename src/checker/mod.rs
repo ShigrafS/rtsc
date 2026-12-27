@@ -156,6 +156,14 @@ impl TypeChecker {
 
         let hot = arena.get_hot(node);
         match hot.kind {
+            NodeKind::Program => {
+                let mut curr = hot.child_a;
+                while curr != NodeId::DUMMY {
+                    self.check_node(curr, arena);
+                    curr = arena.get_cold(curr).next_stmt;
+                }
+                TypeId::VOID
+            }
             NodeKind::NumericLiteral => TypeId::NUMBER,
             NodeKind::StringLiteral => TypeId::STRING,
             NodeKind::TemplateLiteral => {
