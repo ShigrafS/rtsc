@@ -568,6 +568,14 @@ impl DifferentialFuzzer {
         Ok(())
     }
 
+    fn sample_for_seed(&self, corpus: &[CorpusEntry], seed: u64) -> String {
+        if !corpus.is_empty() && seed % 3 != 0 {
+            self.generate_corpus_sample(corpus, seed)
+        } else {
+            self.generate_random_js(seed)
+        }
+    }
+
     /// Loads the persistent corpus, falling back to the built-in corpus.
     pub fn load_corpus(&self) -> Result<Vec<CorpusEntry>, String> {
         let entries = load_corpus_dir(&self.corpus_dir)?;
@@ -602,11 +610,7 @@ impl DifferentialFuzzer {
 
         for i in 0..iterations {
             let seed = seed_base.wrapping_add(i as u64 * 7919);
-            let sample = if !corpus.is_empty() && i % 3 != 0 {
-                self.generate_corpus_sample(&corpus, seed)
-            } else {
-                self.generate_random_js(seed)
-            };
+            let sample = self.sample_for_seed(&corpus, seed);
             total_bytes += sample.len();
             total_tokens += self.tokenize_all(&sample, true).len();
 
@@ -661,11 +665,7 @@ impl DifferentialFuzzer {
         let mut total_tokens = 0;
         for i in 0..iterations {
             let seed = seed_base.wrapping_add(i as u64 * 7919);
-            let sample = if !corpus.is_empty() && i % 3 != 0 {
-                self.generate_corpus_sample(&corpus, seed)
-            } else {
-                self.generate_random_js(seed)
-            };
+            let sample = self.sample_for_seed(&corpus, seed);
             total_bytes += sample.len();
             total_tokens += self.tokenize_all(&sample, true).len();
             if let Err(message) = self.verify_target(target, &sample) {
@@ -821,6 +821,23 @@ mod tests {
             let lossy_str = String::from_utf8_lossy(&raw_bytes);
             let tokens = fuzzer.tokenize_all(&lossy_str, false);
             assert_eq!(fuzzer.verify_span_invariants(&lossy_str, &tokens), Ok(()));
+        }
+    }
+
+    #[test]
+    fn test_fuzz_failure_seed_reproduces_same_sample() {
+        let fuzzer = DifferentialFuzzer::new();
+        let corpus = fuzzer.load_corpus().expect("corpus loads");
+        for seed in [1u64, 2, 3, 4, 5, 6] {
+            // Reproducing with `--seed <seed>` starts at iteration 0 with the
+            // same seed, so sample selection must depend only on the seed.
+            let sample = fuzzer.sample_for_seed(&corpus, seed);
+            assert_eq!(sample, fuzzer.sample_for_seed(&corpus, seed));
+            let single = fuzzer
+                .run_target_suite(FuzzTarget::Parser, 1, seed)
+                .expect("single-seed run passes");
+            assert_eq!(single.total_bytes, sample.len());
+            assert_eq!(single.total_tokens, fuzzer.tokenize_all(&sample, true).len());
         }
     }
 
