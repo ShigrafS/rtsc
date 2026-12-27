@@ -10,7 +10,8 @@ pub struct Parser<'a> {
     tokens: &'a [Token],
     src: &'a str,
     pos: u32,
-    pending_gt: u8,
+    pending: [Token; 3],
+    pending_len: u8,
 }
 
 impl<'a> Parser<'a> {
@@ -19,12 +20,16 @@ impl<'a> Parser<'a> {
             tokens,
             src,
             pos: 0,
-            pending_gt: 0,
+            pending: [Token::new(TokenKind::Unknown, 0, 0); 3],
+            pending_len: 0,
         }
     }
 
     #[inline(always)]
     pub fn peek(&self) -> TokenKind {
+        if self.pending_len > 0 {
+            return self.pending[0].kind;
+        }
         if (self.pos as usize) < self.tokens.len() {
             self.tokens[self.pos as usize].kind
         } else {
@@ -34,6 +39,15 @@ impl<'a> Parser<'a> {
 
     #[inline(always)]
     pub fn bump(&mut self) -> Token {
+        if self.pending_len > 0 {
+            let tok = self.pending[0];
+            let len = self.pending_len as usize;
+            for i in 1..len {
+                self.pending[i - 1] = self.pending[i];
+            }
+            self.pending_len -= 1;
+            return tok;
+        }
         if (self.pos as usize) < self.tokens.len() {
             let tok = self.tokens[self.pos as usize];
             self.pos += 1;
@@ -41,6 +55,13 @@ impl<'a> Parser<'a> {
         } else {
             let end = self.src.len() as u32;
             Token::new(TokenKind::Eof, end, end)
+        }
+    }
+
+    fn queue_token(&mut self, tok: Token) {
+        if (self.pending_len as usize) < self.pending.len() {
+            self.pending[self.pending_len as usize] = tok;
+            self.pending_len += 1;
         }
     }
 
@@ -97,7 +118,6 @@ impl<'a> Parser<'a> {
         if self.peek() == TokenKind::Colon {
             self.bump();
             self.parse_type();
-            self.pending_gt = 0;
         }
 
         let mut init_node = NodeId::DUMMY;
@@ -153,27 +173,59 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // Consumes one closing `>` for a generic argument list. A `>>` or `>>>`
-    // token can close several nested lists, so the extra `>` are saved for the
-    // outer lists.
+    // Consumes one closing `>` for a generic argument list. A `>>`, `>>>`,
+    // `>=`, `>>=`, or `>>>=` token can contain closing `>` characters and the
+    // start of an assignment, so the remaining tokens are queued for the outer
+    // lists and the declaration.
     fn consume_type_close(&mut self) -> bool {
-        if self.pending_gt > 0 {
-            self.pending_gt -= 1;
-            return true;
-        }
         match self.peek() {
             TokenKind::GreaterThan => {
                 self.bump();
                 true
             }
             TokenKind::GreaterThanGreaterThan => {
-                self.bump();
-                self.pending_gt = 1;
+                let tok = self.bump();
+                self.queue_token(Token::new(TokenKind::GreaterThan, tok.start + 1, tok.end));
                 true
             }
             TokenKind::GreaterThanGreaterThanGreaterThan => {
-                self.bump();
-                self.pending_gt = 2;
+                let tok = self.bump();
+                self.queue_token(Token::new(
+                    TokenKind::GreaterThan,
+                    tok.start + 1,
+                    tok.start + 2,
+                ));
+                self.queue_token(Token::new(TokenKind::GreaterThan, tok.start + 2, tok.end));
+                true
+            }
+            TokenKind::GreaterThanEquals => {
+                let tok = self.bump();
+                self.queue_token(Token::new(TokenKind::Equals, tok.start + 1, tok.end));
+                true
+            }
+            TokenKind::GreaterThanGreaterThanEquals => {
+                let tok = self.bump();
+                self.queue_token(Token::new(
+                    TokenKind::GreaterThan,
+                    tok.start + 1,
+                    tok.start + 2,
+                ));
+                self.queue_token(Token::new(TokenKind::Equals, tok.start + 2, tok.end));
+                true
+            }
+            TokenKind::GreaterThanGreaterThanGreaterThanEquals => {
+                let tok = self.bump();
+                self.queue_token(Token::new(
+                    TokenKind::GreaterThan,
+                    tok.start + 1,
+                    tok.start + 2,
+                ));
+                self.queue_token(Token::new(
+                    TokenKind::GreaterThan,
+                    tok.start + 2,
+                    tok.start + 3,
+                ));
+                self.queue_token(Token::new(TokenKind::Equals, tok.start + 3, tok.end));
                 true
             }
             _ => false,
@@ -539,6 +591,28 @@ mod tests {
         let mut parser = Parser::new(&tokens, code);
         parser.parse_program(&mut interner, &mut arena);
         assert_eq!(parser.pos as usize, tokens.len());
+    }
+
+    #[test]
+    fn test_parse_generic_type_close_before_assignment() {
+        for code in [
+            "const a: Array<number>= 1;",
+            "const b: Map<string, Array<number>>= 2;",
+            "const c: Outer<Inner<Array<number>>>= 3;",
+        ] {
+            let tokens = lex_tokens(code);
+            let mut interner = StringInterner::new();
+            let mut arena = AstArena::new();
+            let mut parser = Parser::new(&tokens, code);
+            let root = parser.parse_program(&mut interner, &mut arena);
+            assert_eq!(parser.pos as usize, tokens.len(), "{code}");
+
+            let program = arena.get_hot(root);
+            let decl = arena.get_hot(program.child_a);
+            assert_eq!(decl.kind, NodeKind::VariableDecl, "{code}");
+            assert_ne!(decl.child_b, NodeId::DUMMY, "{code}");
+            assert_eq!(arena.get_hot(decl.child_b).kind, NodeKind::NumericLiteral, "{code}");
+        }
     }
 
     #[test]
