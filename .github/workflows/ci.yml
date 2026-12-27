@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  FUZZ_SEED: "20261227"
+
+jobs:
+  test:
+    name: Unit and integration tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run tests
+        run: cargo test
+      - name: Check all targets
+        run: cargo check --all-targets
+
+  diagnostics-snapshots:
+    name: Diagnostic snapshots
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify diagnostic snapshots
+        run: cargo test --test diagnostics_snapshots
+
+  fuzz-smoke:
+    name: Deterministic fuzz smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run 1000 deterministic fuzz iterations (all targets)
+        run: cargo run --release -- fuzz 1000 --seed "$FUZZ_SEED"
+
+  benchmark-smoke:
+    name: Benchmark smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Lexer benchmark smoke
+        run: cargo bench --bench lexer_bench -- --test
+      - name: Pipeline benchmark smoke
+        run: cargo bench --bench pipeline_bench -- --test
+
+  perf-report:
+    name: Performance report
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Profile representative fixtures
+        run: |
+          cargo build --release
+          : > perf.jsonl
+          for name in medium large error_heavy_source; do
+            ./target/release/rtsc profile --fixture "$name" --format json >> perf.jsonl
+          done
+      - name: Publish performance report
+        run: |
+          echo '### Performance profile' >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat perf.jsonl >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat perf.jsonl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perf-profile
+          path: perf.jsonl

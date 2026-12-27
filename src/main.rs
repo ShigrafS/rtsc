@@ -60,7 +60,7 @@ fn positional_arg(args: &[String], start: usize) -> Option<&str> {
         let arg = args[i].as_str();
         if matches!(
             arg,
-            "--format" | "--seed" | "--fixture" | "--corpus-dir" | "--target" | "--iterations" | "--save-failure"
+            "--format" | "--seed" | "--fixture" | "--corpus-dir" | "--target" | "--iterations"
         ) {
             i += 2;
             continue;

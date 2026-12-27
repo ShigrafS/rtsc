@@ -1,0 +1,49 @@
+name: Extended Fuzzing
+
+on:
+  schedule:
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      iterations:
+        description: "Iterations per target"
+        required: false
+        default: "50000"
+      seed:
+        description: "Deterministic base seed"
+        required: false
+        default: "987654321"
+
+jobs:
+  fuzz:
+    name: Long campaign (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [lexer, parser, binder, checker, emitter]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release
+      - name: Run long fuzz campaign
+        run: |
+          ITERATIONS="${{ github.event.inputs.iterations || '50000' }}"
+          SEED="${{ github.event.inputs.seed || '987654321' }}"
+          ./target/release/rtsc fuzz "$ITERATIONS" \
+            --target "${{ matrix.target }}" \
+            --seed "$SEED" \
+            --format json \
+            --save-failure | tee fuzz-result.json
+      - name: Upload minimized reproducer on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: extended-fuzz-failure-${{ matrix.target }}
+          path: |
+            fuzz/regressions/*.ts
+            fuzz-result.json
+          if-no-files-found: ignore
