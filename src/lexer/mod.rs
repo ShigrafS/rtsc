@@ -459,7 +459,6 @@ impl<'a> Lexer<'a> {
             match next {
                 b'x' | b'X' => {
                     self.pos += 1;
-                    let digits_start = self.pos;
                     let mut has_digit = false;
                     while self.pos < self.end {
                         let b = self.src[self.pos];
@@ -473,7 +472,7 @@ impl<'a> Lexer<'a> {
                         }
                     }
                     if !has_digit {
-                        self.record_invalid_number(start, digits_start);
+                        self.record_invalid_number(start, self.pos);
                     }
                     if self.pos < self.end && self.src[self.pos] == b'n' {
                         self.pos += 1;
@@ -482,7 +481,6 @@ impl<'a> Lexer<'a> {
                 }
                 b'b' | b'B' => {
                     self.pos += 1;
-                    let digits_start = self.pos;
                     let mut has_digit = false;
                     while self.pos < self.end {
                         let b = self.src[self.pos];
@@ -496,7 +494,7 @@ impl<'a> Lexer<'a> {
                         }
                     }
                     if !has_digit {
-                        self.record_invalid_number(start, digits_start);
+                        self.record_invalid_number(start, self.pos);
                     }
                     if self.pos < self.end && self.src[self.pos] == b'n' {
                         self.pos += 1;
@@ -505,7 +503,6 @@ impl<'a> Lexer<'a> {
                 }
                 b'o' | b'O' => {
                     self.pos += 1;
-                    let digits_start = self.pos;
                     let mut has_digit = false;
                     while self.pos < self.end {
                         let b = self.src[self.pos];
@@ -519,7 +516,7 @@ impl<'a> Lexer<'a> {
                         }
                     }
                     if !has_digit {
-                        self.record_invalid_number(start, digits_start);
+                        self.record_invalid_number(start, self.pos);
                     }
                     if self.pos < self.end && self.src[self.pos] == b'n' {
                         self.pos += 1;
